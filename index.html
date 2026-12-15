@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="stylesheet" href="style.css">
+    <title>Controle de Estoque</title>
+</head>
+<body>
+    <header class="cabecalho">        
+        <img src="assets/estoque.png" alt="">        
+        <div class="cabecalho-titulo">
+            <h1>Controle de Estoque</h1>
+            <h4>Gerência de Controle de Materiais</h4>
+        </div>
+        <div class="cabecalho-usuario">
+            <img src="assets/user-interface.png" alt="">
+            <div class="info-usuario">
+                <span class="info-nome">               
+                </span>
+                <span class="info-setor">
+                    Setor: SMAS/GCM
+                </span>
+            </div>
+        </div>
+        <a class="cabecalho-sair" id="sair-program">
+            <img src="assets/sair.png" alt="">
+        </a>
+    </header>
+
+    <main class="container">
+        <section class="resumo-cards">
+            <div class="card">
+                <div class="card-topo">
+                    <span class="card-titulo">Total Mercadorias</span>
+                    <img src="assets/produtos.png" alt="">
+                </div>                
+                <span class="card-valor">1.248</span>
+                <span class="card-detalhe">+12 essa semana</span>
+            </div>
+            <div class="card alerta">
+                <div class="card-topo">
+                    <span class="card-titulo">Estoque Baixo</span>
+                    <img src="assets/sinal-de-aviso.png" alt="">
+                </div>
+                <span class="card-valor">14</span>
+                <span class="card-detalhe">Precisam de Reposição</span>
+            </div>
+            <div class="card">
+                <div class="card-topo">
+                    <span class="card-titulo">Entradas (Mês)</span>
+                    <img src="assets/novo-produto.png" alt="">
+                </div>
+                <span class="card-valor">600</span>
+                <span class="card-detalhe">Última Hoje às 10:00</span>
+            </div>
+            <div class="card">
+                <div class="card-topo">
+                    <span class="card-titulo">Saídas (Mês)</span>
+                    <img src="assets/reposicao.png" alt="">
+                </div>
+                <span class="card-valor">200</span>
+                <span class="card-detalhe">42 requisições atendidas</span>
+            </div>
+            <div class="card card-vencidos">
+                <div class="card-cabecalho">
+                    <span class="card-titulo">VENCIDOS</span>
+                    <span class="card-icone" aria-hidden="true">📅</span>
+                </div>
+                <p class="card-valor">0</p>
+                <p class="card-detalhe">Produtos com validade expirada</p>
+            </div>
+        </section>
+
+        <section class="secao-acao">
+            <div class="botoes-acao">                
+                <button type="button" id="btn-entrada"><img src="assets/mais.png" alt=""> <span>Nova Entrada</span></button>
+                <button type="button" id="btn-saida"><img src="assets/remover.png" alt=""> <span>Nova Saída</span></button>
+                <button type="button" id="btn-cadastro"><img src="assets/produtos.png" alt=""> <span>Cadastrar Produto</span></button>
+                <button type="button" id="btn-relatorio">Mostrar Relatório</button>
+                <a id="btn-requisicao" href="requisicoes.html">Requisições</a>
+            </div>
+
+            <div class="container-cadastro-produto">
+                <h3>Cadastro de produtos</h3>
+                <img src="assets/fechar.png" alt="" id="btn-fechar-form">
+                <form action="" method="post" class="form-cadastro">
+                    <div class="linha-dupla">
+                        <label for="produto">Produto</label>
+                        <input type="text" name="produto" id="produto" required>
+                    </div>
+                    <div class="linha-dupla">
+                        <label for="patrimonio">Patrimônio</label>
+                        <input type="text" name="patrimonio" id="patrimonio">
+                    </div>
+                    <div class="linha-dupla">
+                        <label for="sei">Processo SEI</label>
+                        <input type="text" name="sei" id="sei">
+                    </div>
+                    <div class="linha-dupla">
+                        <label for="empenho">Empenho</label>
+                        <input type="text" name="empenho" id="empenho">
+                    </div>
+                    <div class="linha-dupla">
+                        <label for="codigo-barras">Código de Barras</label>
+                        <input type="text" name="codigo-barras" id="codigo-barras" autocomplete="off">
+                    </div>
+                    <div class="linha-dupla-selecao">
+                        <label for="categoria">Categoria</label>
+                        <select name="categoria" id="categoria">
+                            <option value="" disabled selected>Selecione uma categoria:</option>
+                            <option value="escritorio">Material de Escritório</option>
+                            <option value="informatica">Suprimentos de Informática</option>
+                            <option value="limpeza">Limpeza e Higienização</option>
+                            <option value="cozinha">Copa e Cozinha</option>
+                            <option value="operacional">EPI e Uniformes</option>
+                            <option value="manutencao">Manutenção e Ferramentas</option>
+                            <option value="alimenticios">Gêneros Alimentícios</option>
+                            <option value="outros">Outros</option>
+                        </select>
+                    </div>
+                    <div class="linha-dupla-selecao">
+                        <label for="un-medida">Unidade de Medida</label>
+                        <select name="un-medida" id="un-medida">
+                            <option value="" disabled selected>Selecione a unidade de medida:</option>
+                            <option value="unidades">Unidades</option>
+                            <option value="caixas">Caixas</option>
+                            <option value="pacotes">Pacotes</option>
+                            <option value="resmas">Resmas</option>
+                            <option value="litros">Litros</option>
+                            <option value="kilos">Kilogramas</option>
+                        </select>
+                    </div>
+                    <div class="linha-dupla">
+                        <label for="quantidade">Quantidade</label>
+                        <input type="number" name="quantidade" id="quantidade" min="0" value="0" required>
+                    </div>
+                    <div class="linha-dupla">
+                        <label for="localizacao">Localização / Prateleira</label>
+                        <input type="text" name="localizacao" id="localizacao">
+                    </div>
+                    <div class="linha-dupla">
+                        <label for="validade">Validade</label>
+                        <input type="text" name="validade" id="validade">
+                    </div>
+                    
+                    <div class=" hidden">
+                        <label for="status">Status</label>
+                        <select name="status" id="status">
+                            <option value="Ok" disabled>Ok</option>                            
+                        </select>
+                    </div>
+                    <div class="cadastrar-btn">
+                        <button id="cadastrarForm" type="submit">Cadastrar</button>                        
+                    </div>
+                    <div class="cadastrar-btn">
+                        <button type="reset" id="limparForm">Limpar Formulário</button>                        
+                    </div>
+                </form>
+            </div>
+        </section>
+
+        <section class="secao-filtros">
+            <div class="filtros-dupla">
+                <label for="id-nome">Nome ou ID</label>
+                <input type="text" id="id-nome" placeholder="Digite o nome/ID do Produto">
+            </div>
+            <div class="filtros-slecionador">
+                <label for="filtro-status">Status</label>
+                <select name="status" id="filtro-status">
+                    <option value="todosItens" selected>Todos os itens</option>
+                    <option value="estoqueBaixo">Estoque Baixo</option>
+                    <option value="estoqueNormal">Estoque Normal</option>
+                </select>
+            </div>
+        </section>
+
+        <section class="secao-tabela">
+            <div class="tabela-cabecalho">
+                <h3>Inventário de Materiais</h3>
+                <span class="total-registros">Exibindo 0 registros</span>
+            </div>
+
+            <div class="tabela-responsiva">
+                <table class="tabela-estoque">
+                    <thead>
+                        <tr>
+                            <th>ID</th>
+                            <th>Produto</th>
+                            <th>Patrimônio</th>
+                            <th>Categoria</th>
+                            <th>Localização</th>
+                            <th>Qtd. Atual</th>
+                            <th>Unidade</th>
+                            <th>Status</th>
+                            <th>Ações</th>
+                        </tr>
+                    </thead>
+                    <tbody id="tabela-corpo">
+                    </tbody>
+                </table>
+            </div>
+        </section>
+        <section class="secao-historico" id="secao-historico">
+            <div class="historico-cabecalho">
+                <h3>Histórico de Alterações</h3>
+            </div>
+            <ul id="lista-historico-estoque" class="lista-historico"></ul>
+        </section>
+    </main>
+
+    <script src="js/config.js"></script>
+    <script src="js/produtos.js"></script>
+    <script src="js/formularios.js"></script>
+    <script src="js/tabela.js"></script>
+    <script src="js/movimentacao.js"></script>
+    <script src="js/historico.js"></script>
+    <script src="js/relatorios.js"></script>
+    <script src="js/codigo-barras.js"></script>
+    <script src="index.js"></script>
+</body>
+</html>

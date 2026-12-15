@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Requisições — Controle de Estoque</title>
+  <link rel="stylesheet" href="requisicoes.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge">📄</div>
+      <div>
+        <h1>Controle de Estoque</h1>
+        <p>Leitor de Requisições (Word, Excel e PDF)</p>
+      </div>
+    </div>
+    <div class="user-box">
+      <div>
+        <strong id="userName">Carregando...</strong>
+        <span id="userRole">Verificando sessão</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="dark-band">
+      <div class="stats-grid">
+        <article class="stat-card">
+          <small>Total carregadas</small>
+          <strong id="statTotal">0</strong>
+          <span>Arquivos na sessão</span>
+        </article>
+        <article class="stat-card">
+          <small>Word (.docx)</small>
+          <strong id="statWord">0</strong>
+          <span>Documentos de texto</span>
+        </article>
+        <article class="stat-card">
+          <small>Excel (.xlsx / .csv)</small>
+          <strong id="statExcel">0</strong>
+          <span>Planilhas de pedido</span>
+        </article>
+        <article class="stat-card">
+          <small>PDF (.pdf)</small>
+          <strong id="statPdf">0</strong>
+          <span>Requisições fechadas</span>
+        </article>
+        <article class="stat-card">
+          <small>Não suportados</small>
+          <strong id="statErro" class="danger">0</strong>
+          <span>Ex.: .doc ou .xls</span>
+        </article>
+      </div>
+    </section>
+
+    <section class="dark-band">
+      <div class="actions-row">
+        <a class="btn" href="index.html">⬅ Voltar ao Estoque</a>
+        <label class="btn btn-gold" for="fileInput">📂 Importar Requisições</label>
+        <label class="btn" for="folderInput">📁 Importar Pasta</label>
+        <select id="unidadeSelect" style="max-width: 220px;">
+          <option value="">Carregando unidades...</option>
+        </select>
+        <input id="competenciaInput" type="month" style="max-width: 170px;" />
+        <button class="btn btn-gold" type="button" id="btnSalvarBanco">☁ Salvar no Banco de Dados</button>
+        <button class="btn" type="button" id="btnExportJson">💾 Exportar Texto (JSON)</button>
+        <button class="btn" type="button" id="btnLimpar">🗑 Limpar Lista</button>
+        <input id="fileInput" type="file" accept=".pdf,.docx,.xlsx,.xls,.csv" multiple hidden />
+        <input id="folderInput" type="file" webkitdirectory multiple hidden />
+      </div>
+    </section>
+
+    <section class="white-card">
+      <div class="dropzone" id="dropzone">
+        <strong>Arraste vários arquivos .docx, .xlsx, .csv ou .pdf aqui</strong>
+        <p>Ou clique em “Importar Requisições” / “Importar Pasta”. O arquivo não vai para o banco.</p>
+      </div>
+    </section>
+
+    <section class="white-card">
+      <div class="filters-grid">
+        <div>
+          <label for="searchInput">Buscar no nome ou conteúdo extraído</label>
+          <input id="searchInput" type="text" placeholder="Ex.: papel, luva, setor, número da requisição..." />
+        </div>
+        <div>
+          <label for="typeFilter">Tipo de arquivo</label>
+          <select id="typeFilter">
+            <option value="all">Todos os formatos</option>
+            <option value="word">Word (.docx)</option>
+            <option value="excel">Excel (.xlsx / .csv)</option>
+            <option value="pdf">PDF (.pdf)</option>
+          </select>
+        </div>
+      </div>
+    </section>
+
+    <section class="viewer-grid">
+      <div class="white-card">
+        <h2>Requisições importadas</h2>
+        <div class="req-list" id="reqList">
+          <p class="empty-msg">Nenhum arquivo importado ainda.</p>
+        </div>
+      </div>
+
+      <div class="white-card">
+        <h2 id="previewTitle">Pré-visualização</h2>
+        <div class="preview-box" id="previewBox">
+          Selecione uma requisição à esquerda para visualizar.
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="office-reader.js"></script>
+  <script src="requisicoes.js"></script>
+</body>
+</html>

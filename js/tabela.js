@@ -1,0 +1,319 @@
+function obterInfoValidadeTabela(validadeStr) {
+    if (!validadeStr) return { vencido: false, diasVencido: 0 };
+    const limpo = String(validadeStr).trim();
+    if (!limpo || /indeterminado/i.test(limpo)) return { vencido: false, diasVencido: 0 };
+    let dia, mes, ano;
+    const matchBR = limpo.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+    const matchISO = limpo.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+    if (matchBR) {
+        dia = parseInt(matchBR[1], 10);
+        mes = parseInt(matchBR[2], 10);
+        ano = parseInt(matchBR[3], 10);
+        if (ano < 100) ano += 2000;
+    } else if (matchISO) {
+        ano = parseInt(matchISO[1], 10);
+        mes = parseInt(matchISO[2], 10);
+        dia = parseInt(matchISO[3], 10);
+    } else {
+        return { vencido: false, diasVencido: 0 };
+    }
+    const dataValidade = new Date(ano, mes - 1, dia);
+    dataValidade.setHours(0, 0, 0, 0);
+    if (isNaN(dataValidade.getTime())) return { vencido: false, diasVencido: 0 };
+    const hoje = new Date();
+    hoje.setHours(0, 0, 0, 0);
+    const diffDias = Math.floor((hoje.getTime() - dataValidade.getTime()) / (1000 * 60 * 60 * 24));
+    return { vencido: diffDias > 0, diasVencido: diffDias };
+}
+
+function verificarProdutoVencido(validadeStr) {
+    return obterInfoValidadeTabela(validadeStr).vencido;
+}
+
+function atualizarCardsResumo(lista) {
+    const cards = document.querySelectorAll('.resumo-cards .card');
+    if (!cards || cards.length === 0) return;
+    const totalItens = lista.length;
+    const estoqueBaixo = lista.filter((item) => {
+        const qtd = Number(item.quantidade ?? 0);
+        const minimo = Number(item.estoque_minimo ?? 30);
+        const statusNormalizado = String(item.status || 'ativo').toLowerCase().trim();
+        const isComprar = qtd <= 0 || statusNormalizado === 'inativo' || statusNormalizado === 'comprar';
+        return !isComprar && qtd <= minimo;
+    }).length;
+    const totalVencidos = lista.filter((item) => verificarProdutoVencido(item.validade_lote_ativa ?? item.validade)).length;
+    const dadosCards = [
+        { valor: totalItens, detalhe: 'Produtos cadastrados no estoque' },
+        { valor: estoqueBaixo, detalhe: 'Abaixo ou no limite mínimo' },
+        { valor: totalEntradasMes, detalhe: 'Entradas registadas no mês' },
+        { valor: totalSaidasMes, detalhe: 'Saídas registadas no mês' },
+        { valor: totalVencidos, detalhe: totalVencidos === 1 ? '1 produto com validade expirada' : 'Produtos com validade expirada' }
+    ];
+    cards.forEach((card, indice) => {
+        if (!dadosCards[indice]) return;
+        const valorEl = card.querySelector('.card-valor');
+        const detalheEl = card.querySelector('.card-detalhe');
+        if (valorEl) valorEl.textContent = dadosCards[indice].valor;
+        if (detalheEl) detalheEl.textContent = dadosCards[indice].detalhe;
+    });
+}
+
+function iniciarTabelaProdutos() {
+    let produtosCache = [];
+    let lotesPorProdutoCache = new Map();
+
+    function montarHeadersSupabase() {
+        return {
+            'Content-Type': 'application/json',
+            'apikey': SUPABASE_KEY,
+            'Authorization': `Bearer ${token || SUPABASE_KEY}`
+        };
+    }
+
+    function parseDataValidadeTimestamp(validadeStr) {
+        if (!validadeStr) return null;
+        const limpo = String(validadeStr).trim();
+        if (!limpo || /indeterminado/i.test(limpo)) return null;
+        let dia, mes, ano;
+        const matchBR = limpo.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+        const matchISO = limpo.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+        if (matchBR) {
+            dia = parseInt(matchBR[1], 10);
+            mes = parseInt(matchBR[2], 10);
+            ano = parseInt(matchBR[3], 10);
+            if (ano < 100) ano += 2000;
+        } else if (matchISO) {
+            ano = parseInt(matchISO[1], 10);
+            mes = parseInt(matchISO[2], 10);
+            dia = parseInt(matchISO[3], 10);
+        } else {
+            return null;
+        }
+        const data = new Date(ano, mes - 1, dia);
+        data.setHours(0, 0, 0, 0);
+        return isNaN(data.getTime()) ? null : data.getTime();
+    }
+
+    function montarRotuloLoteTabela(lote) {
+        if (!lote) return '';
+        const partes = [];
+        const numLote = String(lote.numero_lote || '').trim();
+        const qtdLote = Number(lote.quantidade_atual ?? 0);
+        if (numLote) {
+            partes.push(qtdLote > 0 ? `Lote: ${numLote} (${qtdLote})` : `Lote: ${numLote}`);
+        } else if (lote.id !== undefined && lote.id !== null) {
+            partes.push(`Lote #${lote.id}${qtdLote > 0 ? ` (${qtdLote})` : ''}`);
+        }
+        if (lote.validade) partes.push(`Val: ${lote.validade}`);
+        return partes.join(' | ');
+    }
+
+    async function carregarLotesAtivosMapa() {
+        const mapa = new Map();
+        try {
+            const passo = 1000;
+            for (let inicio = 0; ; inicio += passo) {
+                const resposta = await fetch(`${SUPABASE_URL}/rest/v1/lotes_produto?select=*&quantidade_atual=gt.0`, {
+                    method: 'GET',
+                    headers: { ...montarHeadersSupabase(), Range: `${inicio}-${inicio + passo - 1}` }
+                });
+                if (!resposta.ok) {
+                    console.warn('Não foi possível ler lotes_produto na tabela:', resposta.status);
+                    break;
+                }
+                const linhas = await resposta.json();
+                if (Array.isArray(linhas)) {
+                    linhas.forEach((lote) => {
+                        const prodId = String(lote.produto_id ?? '').trim();
+                        if (!prodId) return;
+                        const atual = mapa.get(prodId) || {
+                            validadeProxima: '',
+                            menorData: Infinity,
+                            qtdLotes: 0,
+                            lotesLista: []
+                        };
+                        atual.qtdLotes += Number(lote.quantidade_atual ?? 0);
+                        const rotulo = montarRotuloLoteTabela(lote);
+                        if (rotulo) atual.lotesLista.push(rotulo);
+                        const ts = parseDataValidadeTimestamp(lote.validade);
+                        if (ts !== null && ts < atual.menorData) {
+                            atual.menorData = ts;
+                            atual.validadeProxima = lote.validade;
+                        }
+                        mapa.set(prodId, atual);
+                    });
+                }
+                if (!Array.isArray(linhas) || linhas.length < passo) break;
+            }
+        } catch (e) {
+            console.error('Erro ao buscar lotes para a tabela:', e);
+        }
+        return mapa;
+    }
+
+    function enriquecerProdutosComLotes(listaProdutos, mapaLotes) {
+        return listaProdutos.map((item) => {
+            const infoLote = mapaLotes.get(String(item.id ?? '').trim());
+            const validadeEfetiva = infoLote?.validadeProxima || item.validade;
+            let loteDescricao = '';
+
+            if (infoLote?.lotesLista?.length) {
+                loteDescricao = infoLote.lotesLista.join(' • ');
+            } else if (item.numero_lote) {
+                loteDescricao = `Lote: ${item.numero_lote}${item.validade ? ` | Val: ${item.validade}` : ''}`;
+            } else if (item.validade) {
+                loteDescricao = `Sem lote | Val: ${item.validade}`;
+            }
+
+            return {
+                ...item,
+                validade_lote_ativa: validadeEfetiva,
+                total_lotes_ativos: infoLote ? infoLote.qtdLotes : 0,
+                lote_ativo_descricao: loteDescricao
+            };
+        });
+    }
+
+    function criarBadgeStatus(quantidade, estoqueMinimo = 30, statusItem = 'ativo') {
+        const qtd = Number(quantidade ?? 0);
+        const minimo = Number(estoqueMinimo ?? 30);
+        const statusNormalizado = String(statusItem || 'ativo').toLowerCase().trim();
+        if (qtd <= 0 || statusNormalizado === 'inativo' || statusNormalizado === 'comprar') return '<span class="badge baixo">Comprar</span>';
+        if (qtd <= minimo) return '<span class="badge baixo">Estoque Baixo</span>';
+        return '<span class="badge normal">Ok</span>';
+    }
+
+    function renderizarTabela(lista) {
+        if (!tabelaCorpo) return;
+        tabelaCorpo.innerHTML = '';
+        if (lista.length === 0) {
+            tabelaCorpo.innerHTML = `<tr><td colspan="9" style="text-align: center; padding: 20px;">Nenhum produto encontrado.</td></tr>`;
+            if (totalRegistros) totalRegistros.textContent = 'Exibindo 0 registros';
+            atualizarCardsResumo(lista);
+            return;
+        }
+        lista.forEach((item) => {
+            const qtd = Number(item.quantidade ?? 0);
+            const minimo = Number(item.estoque_minimo ?? 30);
+            const idSupabase = item.id ?? '-';
+            const nomeBase = item.produto || '-';
+            const infoValidade = obterInfoValidadeTabela(item.validade_lote_ativa ?? item.validade);
+            let produtoHtml = nomeBase;
+            if (infoValidade.vencido) {
+                const textoDias = infoValidade.diasVencido === 1 ? 'vencido há 1 dia' : `vencido há ${infoValidade.diasVencido} dias`;
+                produtoHtml = `<span class="produto-vencido">${nomeBase} (vencido) <small class="dias-vencido">(${textoDias})</small></span>`;
+            }
+            if (item.lote_ativo_descricao) {
+                produtoHtml += `<br><small class="lote-info-tabela">${item.lote_ativo_descricao}</small>`;
+            }
+            const tr = document.createElement('tr');
+            if (infoValidade.vencido) tr.classList.add('linha-vencida');
+            tr.innerHTML = `
+                <td class="col-id">#${idSupabase}</td>
+                <td class="col-produto">${produtoHtml}</td>
+                <td>${item.patrimonio || '-'}</td>
+                <td>${item.categoria || '-'}</td>
+                <td>${item.localizacao || '-'}</td>
+                <td class="col-qtd">${qtd}</td>
+                <td>${item.un_medida || '-'}</td>
+                <td>${criarBadgeStatus(qtd, minimo, item.status)}</td>
+                <td class="col-acoes">
+                    <button type="button" class="btn-acao editar" data-id="${idSupabase}">Editar</button>
+                    <button type="button" class="btn-acao excluir" data-id="${idSupabase}">Excluir</button>
+                </td>
+            `;
+            tabelaCorpo.appendChild(tr);
+        });
+        if (totalRegistros) totalRegistros.textContent = `Exibindo ${lista.length} registros`;
+        atualizarCardsResumo(lista);
+        if (acoesEditarExcluir) acoesEditarExcluir.configurarAcoesTabela(lista);
+    }
+
+    function montarUrlFiltroSupabase() {
+        const termo = inputBusca ? inputBusca.value.trim() : '';
+        const termoSemTraco = termo.replace(/^#/, '');
+        const params = new URLSearchParams();
+        params.set('select', '*');
+        params.set('order', 'id.desc');
+        if (termoSemTraco) {
+            const termoEscapado = termoSemTraco.replace(/[%_,]/g, '');
+            const condicoes = [`produto.ilike.*${termoEscapado}*`, `patrimonio.ilike.*${termoEscapado}*`];
+            if (/^\d+$/.test(termoSemTraco)) condicoes.push(`id.eq.${termoSemTraco}`);
+            params.set('or', `(${condicoes.join(',')})`);
+        }
+        return `${SUPABASE_URL}/rest/v1/produtos?${params.toString()}`;
+    }
+
+    (() => {
+        let limiteTabela = 100, ultimaLista = [];
+        const btnMais = document.createElement('button');
+        btnMais.type = 'button';
+        btnMais.style.cssText = 'display:none;margin:10px auto;padding:8px 14px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;font-weight:700;cursor:pointer';
+        btnMais.addEventListener('click', () => { limiteTabela += 100; desenhar(); });
+
+        function desenhar() {
+            const visiveis = ultimaLista.slice(0, limiteTabela);
+            renderizarTabela(visiveis);
+            const tbody = document.querySelector('tbody');
+            const host = tbody?.closest('table')?.parentElement;
+            if (host && !btnMais.parentElement) host.append(btnMais);
+            const faltam = ultimaLista.length - visiveis.length;
+            btnMais.style.display = faltam > 0 ? 'block' : 'none';
+            btnMais.textContent = `Mostrar mais (${faltam})`;
+        }
+
+        buscarProdutos = async function (forcarBanco = true) {
+            try {
+                if (forcarBanco || !produtosCache.length) {
+                    const passo = 1000, todos = [];
+                    for (let inicio = 0; ; inicio += passo) {
+                        const resposta = await fetch(`${SUPABASE_URL}/rest/v1/produtos?select=*&order=id.desc`, {
+                            method: 'GET',
+                            headers: { ...montarHeadersSupabase(), Range: `${inicio}-${inicio + passo - 1}` }
+                        });
+                        if (!resposta.ok) return console.error('Erro ao buscar produtos:', resposta.status, await resposta.text());
+                        const lote = await resposta.json();
+                        if (Array.isArray(lote)) todos.push(...lote);
+                        if (!Array.isArray(lote) || lote.length < passo) break;
+                    }
+                    lotesPorProdutoCache = await carregarLotesAtivosMapa();
+                    produtosCache = enriquecerProdutosComLotes(todos, lotesPorProdutoCache);
+                }
+                let listaFiltrada = [...produtosCache];
+                const termo = inputBusca ? inputBusca.value.trim().toLowerCase().replace(/^#/, '') : '';
+                const statusSel = filtroBusca ? filtroBusca.value : 'todosItens';
+                if (termo) {
+                    listaFiltrada = listaFiltrada.filter((item) => {
+                        const nome = String(item.produto || '').toLowerCase();
+                        const pat = String(item.patrimonio || '').toLowerCase();
+                        return nome.includes(termo) || pat.includes(termo) || String(item.id ?? '') === termo;
+                    });
+                }
+                if (statusSel === 'estoqueBaixo' || statusSel === 'estoqueNormal') {
+                    listaFiltrada = listaFiltrada.filter((item) => {
+                        const qtd = Number(item.quantidade ?? 0), min = Number(item.estoque_minimo ?? 30);
+                        const st = String(item.status || 'ativo').toLowerCase().trim();
+                        const isComprar = qtd <= 0 || st === 'inativo' || st === 'comprar';
+                        return !isComprar && (statusSel === 'estoqueBaixo' ? qtd <= min : qtd > min);
+                    });
+                }
+                ultimaLista = listaFiltrada;
+                limiteTabela = 100;
+                desenhar();
+            } catch (e) {
+                console.error('Erro na requisição ao buscar produtos:', e);
+            }
+        };
+    })();
+
+    let timerFiltro;
+    if (inputBusca) {
+        inputBusca.addEventListener('input', () => {
+            clearTimeout(timerFiltro);
+            timerFiltro = setTimeout(() => buscarProdutos(false), 250);
+        });
+    }
+    if (filtroBusca) filtroBusca.addEventListener('change', () => buscarProdutos(false));
+    buscarProdutos();
+    return { buscarProdutos };
+}

@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Login - Controle de Estoque</title>
+    <link rel="stylesheet" href="login.css">
+</head>
+<body>
+    <main class="login-container">
+        <div class="login-card">
+            <!-- Cabeçalho do Card de Login -->
+            <div class="login-header">
+                <img src="assets/estoque.png" alt="Logo Controle de Estoque">
+                <h1>Controle de Estoque</h1>
+                <p>Gerência de Controle de Materiais</p>
+            </div>
+
+            <!-- Formulário de Acesso -->
+            <form action="index.html" class="login-form">
+                <div class="input-grupo">
+                    <label for="usuario">Usuário ou Matrícula</label>
+                    <input type="text" id="usuario" placeholder="Digite seu usuário" required>
+                </div>
+
+                <div class="input-grupo">
+                    <label for="senha">Senha</label>
+                    <input type="password" id="senha" placeholder="••••••••" required>
+                </div>
+
+                <div class="login-opcoes">
+                    <label class="lembrar">
+                        <input type="checkbox"> Lembrar acesso
+                    </label>
+                    <a href="#" class="esqueci-senha">Esqueceu a senha?</a>
+                </div>
+
+                <button type="submit" class="btn-entrar">Entrar no Sistema</button>
+            </form>
+
+            <!-- Rodapé Discreto -->
+            <footer class="login-footer">
+                <span>Acesso restrito a servidores autorizados</span>
+            </footer>
+        </div>
+    </main>
+
+    <script src="login.js"></script>
+</body>
+</html>
