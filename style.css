@@ -1231,7 +1231,7 @@ textarea {
     }
 }
 
-tabela-estoque thead th.col-acoes,
+.tabela-estoque thead th.col-acoes,
 .tabela-responsiva th.col-acoes,
 th.col-acoes {
     display: table-cell !important;
@@ -1262,4 +1262,35 @@ td.col-acoes .btn-acao {
     justify-content: center !important;
     margin: 0 !important;
     float: none !important;
+}
+.secao-historico,
+.lista-historico,
+#lista-historico-estoque {
+    max-width: 100% !important;
+    min-width: 0 !important;
+    box-sizing: border-box !important;
+}
+
+#lista-historico-estoque > li.historico-item {
+    display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    height: auto !important;
+    box-sizing: border-box !important;
+    overflow: visible !important;
+}
+
+#lista-historico-estoque > li.historico-item > .historico-detalhe {
+    display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    height: auto !important;
+    box-sizing: border-box !important;
+    margin-top: 0.25rem !important;
+    padding-right: 0.75rem !important;
+    white-space: normal !important;
+    overflow-wrap: anywhere !important;
+    word-break: break-all !important;
 }

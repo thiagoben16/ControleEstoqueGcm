@@ -115,12 +115,12 @@ function iniciarMovimentacaoEstoque() {
 
     async function abrirModoMovimentacao(tipo) {
         tipoMovimentacao = tipo;
+        formularioCadastro.dataset.modo = tipo;
         if (acoesEditarExcluir) {
             acoesEditarExcluir.resetarModoEdicao();
         }
 
         alternarCamposParaMovimentacao(true);
-        await carregarSugestoesProdutos();
 
         const titulo = secaoCadastro.querySelector('h3');
         const btnSubmit = document.getElementById('cadastrarForm');
@@ -131,7 +131,7 @@ function iniciarMovimentacaoEstoque() {
                 : 'Saída de Material Existente';
         }
         if (btnSubmit) {
-            btnSubmit.remove();
+            btnSubmit.style.display = 'none';
         }
 
         secaoCadastro.style.display = 'flex';
@@ -150,11 +150,26 @@ function iniciarMovimentacaoEstoque() {
         secaoCadastro.style.margin = '0';
         secaoCadastro.style.maxWidth = 'none';
         secaoCadastro.style.borderRadius = '0';
-        setTimeout(() => document.getElementById('codigo-barras')?.focus(), 0);
+
+        const loteBox = document.getElementById('lote-bipe');
+        if (loteBox) {
+            loteBox.style.display = 'block';
+        }
+
+        formularioCadastro.dispatchEvent(new Event('change'));
+        setTimeout(() => {
+            const boxAtual = document.getElementById('lote-bipe');
+            if (boxAtual && tipoMovimentacao) boxAtual.style.display = 'block';
+            formularioCadastro.dispatchEvent(new Event('change'));
+            document.getElementById('codigo-barras')?.focus();
+        }, 0);
+
+        await carregarSugestoesProdutos();
     }
 
     function restaurarModoCadastroPadrao() {
         tipoMovimentacao = null;
+        delete formularioCadastro.dataset.modo;
         alternarCamposParaMovimentacao(false);
         const titulo = secaoCadastro.querySelector('h3');
         let btnSubmit = document.getElementById('cadastrarForm');
@@ -175,6 +190,7 @@ function iniciarMovimentacaoEstoque() {
             btnSubmit.style.display = '';
             btnSubmit.textContent = 'Cadastrar';
         }
+        formularioCadastro.dispatchEvent(new Event('change'));
     }
 
     if (btnEntrada) {

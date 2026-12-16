@@ -54,15 +54,37 @@ function iniciarLeitorCodigoBarras() {
         if (loteSelecionado) selectLoteSaidaEl.value = String(loteSelecionado);
     }
 
-    const renderFila = () => {
-        box.style.display = ehMov() || fila.size ? 'block' : 'none';
-        if (ehSaida()) {
+    const modalVisivel = () => {
+        if (!formularioCadastro) return false;
+        const container = formularioCadastro.closest('.container-cadastro-produto') || formularioCadastro;
+        return getComputedStyle(container).display !== 'none';
+    };
+
+    const atualizarVisibilidadeBox = (forcarModo = '') => {
+        const modoAtivo = forcarModo || modoTexto();
+        const isSaida = /sa[ií]da|retir/i.test(modoAtivo);
+        const isMov = isSaida || /entrada/i.test(modoAtivo);
+        const deveMostrar = (modalVisivel() && isMov) || fila.size > 0;
+        box.style.display = deveMostrar ? 'block' : 'none';
+        if (!deveMostrar) return;
+        if (isSaida) {
             selectLoteSaidaEl.style.display = 'inline-block';
             campoLoteEl.style.display = 'none';
         } else {
             selectLoteSaidaEl.style.display = 'none';
             campoLoteEl.style.display = 'inline-block';
         }
+    };
+
+    const agendarSincronizacaoVisibilidade = (forcarModo = '') => {
+        atualizarVisibilidadeBox(forcarModo);
+        requestAnimationFrame(() => atualizarVisibilidadeBox(forcarModo));
+        setTimeout(() => atualizarVisibilidadeBox(forcarModo), 0);
+        setTimeout(() => atualizarVisibilidadeBox(forcarModo), 80);
+    };
+
+    const renderFila = () => {
+        atualizarVisibilidadeBox();
         btnAplicar.style.display = btnLimpar.style.display = fila.size ? 'inline-block' : 'none';
         listaEl.replaceChildren(...Array.from(fila.values(), (it) => {
             const maxItem = ehSaida() ? Math.max(Number(it.maxLote ?? it.estoque), 1) : 999999;
@@ -107,12 +129,37 @@ function iniciarLeitorCodigoBarras() {
         if (campoLoteEl) campoLoteEl.value = '';
         if (selectLoteSaidaEl) selectLoteSaidaEl.value = '';
         setTimeout(renderFila, 0);
+        setTimeout(renderFila, 60);
         setTimeout(renderFila, 250);
         setTimeout(renderFila, 800);
     };
 
-    Array.of(btnLimpar, document.getElementById('btn-entrada'), document.getElementById('btn-saida'), btnCadastrar).forEach((el) => el?.addEventListener('click', resetarLeitor));
+    const btnEntradaEl = document.getElementById('btn-entrada');
+    const btnSaidaEl = document.getElementById('btn-saida');
+
+    btnEntradaEl?.addEventListener('click', () => {
+        resetarLeitor();
+        agendarSincronizacaoVisibilidade('entrada');
+    });
+    btnSaidaEl?.addEventListener('click', () => {
+        resetarLeitor();
+        agendarSincronizacaoVisibilidade('saida');
+    });
+    Array.of(btnLimpar, btnCadastrar).forEach((el) => {
+        el?.addEventListener('click', resetarLeitor);
+        el?.addEventListener('click', () => agendarSincronizacaoVisibilidade());
+    });
     formularioCadastro?.addEventListener('reset', resetarLeitor);
+    formularioCadastro?.addEventListener('change', () => agendarSincronizacaoVisibilidade());
+    document.addEventListener('DOMContentLoaded', () => agendarSincronizacaoVisibilidade());
+
+    const alvoObservacao = formularioCadastro?.closest('.container-cadastro-produto') || formularioCadastro;
+    if (alvoObservacao && typeof MutationObserver !== 'undefined') {
+        const observador = new MutationObserver(() => atualizarVisibilidadeBox());
+        observador.observe(alvoObservacao, { attributes: true, childList: true, subtree: true, attributeFilter: ['style', 'class', 'data-modo'] });
+    }
+
+    agendarSincronizacaoVisibilidade();
 
     document.getElementById('produto')?.addEventListener('change', async (e) => {
         if (!ehSaida()) return;

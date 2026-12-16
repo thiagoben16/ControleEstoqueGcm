@@ -28,6 +28,9 @@ formLogin.addEventListener('submit', async (e) => {
             const meta = dados.user.user_metadata || {};
             const nome = meta.nome || meta.full_name || meta.name || dados.user.email
             localStorage.setItem('tokenEstoque', dados.access_token);
+            if (dados.refresh_token) {
+                localStorage.setItem('refreshTokenEstoque', dados.refresh_token);
+            }
             localStorage.setItem('usuarioEmail', dados.user.email);
             localStorage.setItem('usuarioNome', nome);
             window.location.href = "index.html";
@@ -41,7 +44,7 @@ formLogin.addEventListener('submit', async (e) => {
     }
 });
 (() => {
-  const emailInput = document.querySelector('input[type="email"]');
+  const emailInput = document.querySelector('#usuario, input[type="email"]');
   const lembrar = document.querySelector('input[type="checkbox"]');
   const form = emailInput?.closest('form');
   if (!emailInput || !lembrar) return;

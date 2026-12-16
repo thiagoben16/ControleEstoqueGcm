@@ -43,7 +43,7 @@ function atualizarCardsResumo(lista) {
     }).length;
     const totalVencidos = lista.filter((item) => verificarProdutoVencido(item.validade_lote_ativa ?? item.validade)).length;
     const dadosCards = [
-        { valor: totalItens, detalhe: 'Produtos cadastrados no estoque' },
+        { valor: totalItens, detalhe: 'Últimos 30 produtos no estoque' },
         { valor: estoqueBaixo, detalhe: 'Abaixo ou no limite mínimo' },
         { valor: totalEntradasMes, detalhe: 'Entradas registadas no mês' },
         { valor: totalSaidasMes, detalhe: 'Saídas registadas no mês' },
@@ -59,8 +59,10 @@ function atualizarCardsResumo(lista) {
 }
 
 function iniciarTabelaProdutos() {
+    const LIMITE_ULTIMOS_30 = 30;
     let produtosCache = [];
     let lotesPorProdutoCache = new Map();
+    let listaAtualRenderizada = [];
 
     function montarHeadersSupabase() {
         return {
@@ -108,47 +110,51 @@ function iniciarTabelaProdutos() {
         return partes.join(' | ');
     }
 
-    async function carregarLotesAtivosMapa() {
+    function montarMapaLotesTabela(linhas) {
         const mapa = new Map();
-        try {
-            const passo = 1000;
-            for (let inicio = 0; ; inicio += passo) {
-                const resposta = await fetch(`${SUPABASE_URL}/rest/v1/lotes_produto?select=*&quantidade_atual=gt.0`, {
-                    method: 'GET',
-                    headers: { ...montarHeadersSupabase(), Range: `${inicio}-${inicio + passo - 1}` }
-                });
-                if (!resposta.ok) {
-                    console.warn('Não foi possível ler lotes_produto na tabela:', resposta.status);
-                    break;
-                }
-                const linhas = await resposta.json();
-                if (Array.isArray(linhas)) {
-                    linhas.forEach((lote) => {
-                        const prodId = String(lote.produto_id ?? '').trim();
-                        if (!prodId) return;
-                        const atual = mapa.get(prodId) || {
-                            validadeProxima: '',
-                            menorData: Infinity,
-                            qtdLotes: 0,
-                            lotesLista: []
-                        };
-                        atual.qtdLotes += Number(lote.quantidade_atual ?? 0);
-                        const rotulo = montarRotuloLoteTabela(lote);
-                        if (rotulo) atual.lotesLista.push(rotulo);
-                        const ts = parseDataValidadeTimestamp(lote.validade);
-                        if (ts !== null && ts < atual.menorData) {
-                            atual.menorData = ts;
-                            atual.validadeProxima = lote.validade;
-                        }
-                        mapa.set(prodId, atual);
-                    });
-                }
-                if (!Array.isArray(linhas) || linhas.length < passo) break;
+        if (!Array.isArray(linhas)) return mapa;
+
+        linhas.forEach((lote) => {
+            const prodId = String(lote.produto_id ?? '').trim();
+            if (!prodId) return;
+            const atual = mapa.get(prodId) || {
+                validadeProxima: '',
+                menorData: Infinity,
+                qtdLotes: 0,
+                lotesLista: []
+            };
+            atual.qtdLotes += Number(lote.quantidade_atual ?? 0);
+            const rotulo = montarRotuloLoteTabela(lote);
+            if (rotulo) atual.lotesLista.push(rotulo);
+            const ts = parseDataValidadeTimestamp(lote.validade);
+            if (ts !== null && ts < atual.menorData) {
+                atual.menorData = ts;
+                atual.validadeProxima = lote.validade;
             }
+            mapa.set(prodId, atual);
+        });
+        return mapa;
+    }
+
+    async function carregarLotesAtivosMapa() {
+        try {
+            const resposta = await fetch(
+                `${SUPABASE_URL}/rest/v1/lotes_produto?select=*&quantidade_atual=gt.0&order=id.desc&limit=${LIMITE_ULTIMOS_30}`,
+                {
+                    method: 'GET',
+                    headers: montarHeadersSupabase()
+                }
+            );
+            if (!resposta.ok) {
+                console.warn('Não foi possível ler lotes_produto na tabela:', resposta.status);
+                return new Map();
+            }
+            const linhas = await resposta.json();
+            return montarMapaLotesTabela(linhas);
         } catch (e) {
             console.error('Erro ao buscar lotes para a tabela:', e);
+            return new Map();
         }
-        return mapa;
     }
 
     function enriquecerProdutosComLotes(listaProdutos, mapaLotes) {
@@ -183,16 +189,43 @@ function iniciarTabelaProdutos() {
         return '<span class="badge normal">Ok</span>';
     }
 
+    if (tabelaCorpo) {
+        tabelaCorpo.addEventListener('click', async (e) => {
+            if (!acoesEditarExcluir) return;
+            const btnEditar = e.target.closest('.btn-acao.editar');
+            const btnExcluir = e.target.closest('.btn-acao.excluir');
+
+            if (btnEditar) {
+                const id = btnEditar.dataset.id;
+                const item = listaAtualRenderizada.find((p) => String(p.id) === String(id));
+                if (item) {
+                    acoesEditarExcluir.configurarAcoesTabela(listaAtualRenderizada);
+                    btnEditar.click();
+                }
+            }
+
+            if (btnExcluir) {
+                const id = btnExcluir.dataset.id;
+                if (id) {
+                    acoesEditarExcluir.configurarAcoesTabela(listaAtualRenderizada);
+                    btnExcluir.click();
+                }
+            }
+        });
+    }
+
     function renderizarTabela(lista) {
         if (!tabelaCorpo) return;
+        listaAtualRenderizada = Array.isArray(lista) ? lista : [];
         tabelaCorpo.innerHTML = '';
-        if (lista.length === 0) {
-            tabelaCorpo.innerHTML = `<tr><td colspan="9" style="text-align: center; padding: 20px;">Nenhum produto encontrado.</td></tr>`;
-            if (totalRegistros) totalRegistros.textContent = 'Exibindo 0 registros';
-            atualizarCardsResumo(lista);
+        if (listaAtualRenderizada.length === 0) {
+            tabelaCorpo.innerHTML = `<tr><td colspan="9" style="text-align: center; padding: 20px;">Nenhum produto encontrado (últimos ${LIMITE_ULTIMOS_30}).</td></tr>`;
+            if (totalRegistros) totalRegistros.textContent = `Exibindo 0 registros (limitado aos últimos ${LIMITE_ULTIMOS_30})`;
+            atualizarCardsResumo(listaAtualRenderizada);
             return;
         }
-        lista.forEach((item) => {
+        const fragment = document.createDocumentFragment();
+        listaAtualRenderizada.forEach((item) => {
             const qtd = Number(item.quantidade ?? 0);
             const minimo = Number(item.estoque_minimo ?? 30);
             const idSupabase = item.id ?? '-';
@@ -222,11 +255,12 @@ function iniciarTabelaProdutos() {
                     <button type="button" class="btn-acao excluir" data-id="${idSupabase}">Excluir</button>
                 </td>
             `;
-            tabelaCorpo.appendChild(tr);
+            fragment.appendChild(tr);
         });
-        if (totalRegistros) totalRegistros.textContent = `Exibindo ${lista.length} registros`;
-        atualizarCardsResumo(lista);
-        if (acoesEditarExcluir) acoesEditarExcluir.configurarAcoesTabela(lista);
+        tabelaCorpo.appendChild(fragment);
+        if (totalRegistros) totalRegistros.textContent = `Exibindo ${listaAtualRenderizada.length} registros (limitado aos últimos ${LIMITE_ULTIMOS_30})`;
+        atualizarCardsResumo(listaAtualRenderizada);
+        if (acoesEditarExcluir) acoesEditarExcluir.configurarAcoesTabela(listaAtualRenderizada);
     }
 
     function montarUrlFiltroSupabase() {
@@ -235,6 +269,7 @@ function iniciarTabelaProdutos() {
         const params = new URLSearchParams();
         params.set('select', '*');
         params.set('order', 'id.desc');
+        params.set('limit', String(LIMITE_ULTIMOS_30));
         if (termoSemTraco) {
             const termoEscapado = termoSemTraco.replace(/[%_,]/g, '');
             const condicoes = [`produto.ilike.*${termoEscapado}*`, `patrimonio.ilike.*${termoEscapado}*`];
@@ -245,11 +280,11 @@ function iniciarTabelaProdutos() {
     }
 
     (() => {
-        let limiteTabela = 100, ultimaLista = [];
+        let limiteTabela = LIMITE_ULTIMOS_30, ultimaLista = [];
         const btnMais = document.createElement('button');
         btnMais.type = 'button';
         btnMais.style.cssText = 'display:none;margin:10px auto;padding:8px 14px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;font-weight:700;cursor:pointer';
-        btnMais.addEventListener('click', () => { limiteTabela += 100; desenhar(); });
+        btnMais.addEventListener('click', () => { limiteTabela += LIMITE_ULTIMOS_30; desenhar(); });
 
         function desenhar() {
             const visiveis = ultimaLista.slice(0, limiteTabela);
@@ -265,19 +300,22 @@ function iniciarTabelaProdutos() {
         buscarProdutos = async function (forcarBanco = true) {
             try {
                 if (forcarBanco || !produtosCache.length) {
-                    const passo = 1000, todos = [];
-                    for (let inicio = 0; ; inicio += passo) {
-                        const resposta = await fetch(`${SUPABASE_URL}/rest/v1/produtos?select=*&order=id.desc`, {
+                    const headers = montarHeadersSupabase();
+                    const [resProd, resLotes] = await Promise.all([
+                        fetch(`${SUPABASE_URL}/rest/v1/produtos?select=*&order=id.desc&limit=${LIMITE_ULTIMOS_30}`, {
                             method: 'GET',
-                            headers: { ...montarHeadersSupabase(), Range: `${inicio}-${inicio + passo - 1}` }
-                        });
-                        if (!resposta.ok) return console.error('Erro ao buscar produtos:', resposta.status, await resposta.text());
-                        const lote = await resposta.json();
-                        if (Array.isArray(lote)) todos.push(...lote);
-                        if (!Array.isArray(lote) || lote.length < passo) break;
-                    }
-                    lotesPorProdutoCache = await carregarLotesAtivosMapa();
-                    produtosCache = enriquecerProdutosComLotes(todos, lotesPorProdutoCache);
+                            headers
+                        }),
+                        fetch(`${SUPABASE_URL}/rest/v1/lotes_produto?select=*&quantidade_atual=gt.0&order=id.desc&limit=${LIMITE_ULTIMOS_30}`, {
+                            method: 'GET',
+                            headers
+                        })
+                    ]);
+                    if (!resProd.ok) return console.error('Erro ao buscar produtos:', resProd.status, await resProd.text());
+                    const todos = await resProd.json();
+                    const linhasLotes = resLotes.ok ? await resLotes.json() : [];
+                    lotesPorProdutoCache = montarMapaLotesTabela(linhasLotes);
+                    produtosCache = enriquecerProdutosComLotes(Array.isArray(todos) ? todos : [], lotesPorProdutoCache);
                 }
                 let listaFiltrada = [...produtosCache];
                 const termo = inputBusca ? inputBusca.value.trim().toLowerCase().replace(/^#/, '') : '';
@@ -298,7 +336,7 @@ function iniciarTabelaProdutos() {
                     });
                 }
                 ultimaLista = listaFiltrada;
-                limiteTabela = 100;
+                limiteTabela = LIMITE_ULTIMOS_30;
                 desenhar();
             } catch (e) {
                 console.error('Erro na requisição ao buscar produtos:', e);

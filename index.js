@@ -32,7 +32,7 @@ function colocarBarraDERolagem(tab, alturaMax = '420px') {
     tab.style.overflowY = 'auto';
 }
 
-async function calculaStatus(qtdBruta, statusAtual) {
+function calculaStatus(qtdBruta, statusAtual) {
     const qtd = Number(String(qtdBruta).replace(',', '.'));
     if (Number.isNaN(qtd) || qtd < 0) {
         return { valido: false, qtd: 0, status: statusAtual };
@@ -45,12 +45,12 @@ async function calculaStatus(qtdBruta, statusAtual) {
     return ({ valido: true, qtd, status });
 }
 
-async function sincronizaEstatus() {
+function sincronizaEstatus() {
     if (!inputQuantidadeCadastrada || !inputStatuts) return;
     const resultado = calculaStatus(inputQuantidadeCadastrada.value, inputStatuts.value);
-    if (!(await resultado).valido) return resultado;
-    inputStatuts.value = (await resultado).status;
-    if (totalRegistros) totalRegistros.textContent = String((await resultado).qtd);
+    if (!resultado.valido) return resultado;
+    inputStatuts.value = resultado.status;
+    if (totalRegistros) totalRegistros.textContent = String(resultado.qtd);
 
     return resultado;
 }
@@ -315,12 +315,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const quantidadeEncontrada = String(detalhe || '').match(/(?:quantidade|qtd|de)\s*:?\s*(\d+)/i);
         const quantidade = quantidadeEncontrada ? Number(quantidadeEncontrada[1]) : 0;
+        const authToken = localStorage.getItem('tokenEstoque') || SUPABASE_KEY;
 
         const resposta = await fetch(`${SUPABASE_URL}/rest/v1/movimentacoes_estoque`, {
             method: 'POST',
             headers: {
                 apikey: SUPABASE_KEY,
-                Authorization: `Bearer ${SUPABASE_KEY}`,
+                Authorization: `Bearer ${authToken}`,
                 'Content-Type': 'application/json',
                 Prefer: 'return=minimal'
             },
@@ -542,7 +543,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 { id: 's', lb: 'Reposição', op: ['Todas', 'OK', 'Estoque baixo', 'Comprar'] },
                 { id: 'f', lb: 'Atraso', op: ['Todas', '1-30', '31-90', '91-180', '180+'] },
                 { id: 'l', lb: 'Local', op: ['Todos', ...uniq((x) => String(x.it.localizacao || '').trim())] },
-                { id: 'c', lb: 'Categoria', op: ['Todas', ...uniq((x) => String(x.it.categoria || '').trim())] }
+                { id: 'c', lb: 'Categoria', op: ['Todos', ...uniq((x) => String(x.it.categoria || '').trim())] }
             ],
             (c, k, rows, rod) => {
                 const q = c.q.value.trim().toLowerCase();
@@ -699,6 +700,49 @@ document.addEventListener('DOMContentLoaded', () => {
 })();
 
 document.getElementById('sair-program')?.addEventListener('click', () => {
-    ['tokenEstoque', 'usuarioEmail', 'usuarioNome'].forEach((k) => localStorage.removeItem(k));
+    ['tokenEstoque', 'refreshTokenEstoque', 'usuarioEmail', 'usuarioNome'].forEach((k) => localStorage.removeItem(k));
     window.location.replace('login.html');
 });
+
+(() => {
+    let renovandoToken = false;
+
+    async function renovarTokenEstoqueSilencioso() {
+        if (renovandoToken) return;
+        const refreshToken = localStorage.getItem('refreshTokenEstoque');
+        if (!refreshToken || typeof SUPABASE_URL === 'undefined' || typeof SUPABASE_KEY === 'undefined') return;
+
+        renovandoToken = true;
+        try {
+            const resp = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'apikey': SUPABASE_KEY
+                },
+                body: JSON.stringify({ refresh_token: refreshToken })
+            });
+
+            if (!resp.ok) return;
+            const dados = await resp.json();
+            if (dados.access_token) {
+                localStorage.setItem('tokenEstoque', dados.access_token);
+            }
+            if (dados.refresh_token) {
+                localStorage.setItem('refreshTokenEstoque', dados.refresh_token);
+            }
+        } catch (err) {
+            console.warn('Não foi possível renovar o token agora:', err);
+        } finally {
+            renovandoToken = false;
+        }
+    }
+
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+            renovarTokenEstoqueSilencioso();
+        }
+    });
+
+    setInterval(renovarTokenEstoqueSilencioso, 30 * 60 * 1000);
+})();

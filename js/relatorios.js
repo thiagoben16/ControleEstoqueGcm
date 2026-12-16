@@ -2,8 +2,10 @@ function iniciarRelatorioEstoque() {
     const btnRelatorio = document.getElementById('btn-relatorio');
     if (!btnRelatorio) return;
 
+    const LIMITE_ULTIMOS_30 = 30;
     let modalRelatorio = document.getElementById('modal-relatorio-estoque');
     let dadosRelatorioAtuais = [];
+    let indiceProdutosPorNome = new Map();
 
     function obterTokenRelatorio() {
         return (typeof token !== 'undefined' && token) ||
@@ -145,44 +147,88 @@ function iniciarRelatorioEstoque() {
         };
     }
 
-    async function carregarMapaLotesRelatorio() {
+    function montarMapaLotesDeLinhas(linhas) {
         const mapa = new Map();
-        try {
-            const authToken = obterTokenRelatorio();
-            const resp = await fetch(`${SUPABASE_URL}/rest/v1/lotes_produto?select=*&order=id.asc`, {
-                headers: {
-                    apikey: SUPABASE_KEY,
-                    Authorization: `Bearer ${authToken}`
-                }
-            });
-            if (!resp.ok) return mapa;
-            const linhas = await resp.json();
-            if (!Array.isArray(linhas)) return mapa;
+        if (!Array.isArray(linhas)) return mapa;
 
-            linhas.forEach((lote) => {
-                const pid = String(lote.produto_id ?? lote.id_produto ?? '').trim();
-                if (!pid) return;
-                const atual = mapa.get(pid) || [];
-                const numLote = String(
-                    lote.numero_lote ?? lote.lote ?? lote.lote_numero ?? lote.codigo_lote ?? ''
-                ).trim();
-                const valLote = String(lote.validade ?? lote.data_validade ?? '').trim();
-                const qtdLote = Number(lote.quantidade_atual ?? lote.quantidade ?? 0);
-                if (numLote || valLote) {
-                    const rotulo = `${numLote || `Lote #${lote.id}`}${qtdLote > 0 ? ` (${qtdLote})` : ''}${valLote ? ` • Val: ${valLote}` : ''}`;
-                    atual.push({
-                        numeroLote: numLote,
-                        validade: valLote,
-                        rotulo
-                    });
-                }
-                mapa.set(pid, atual);
-            });
-        } catch (e) {
-            console.error('Erro ao buscar lotes para o relatório:', e);
-        }
+        linhas.forEach((lote) => {
+            const pid = String(lote.produto_id ?? lote.id_produto ?? '').trim();
+            if (!pid) return;
+            const atual = mapa.get(pid) || [];
+            const numLote = String(
+                lote.numero_lote ?? lote.lote ?? lote.lote_numero ?? lote.codigo_lote ?? ''
+            ).trim();
+            const valLote = String(lote.validade ?? lote.data_validade ?? '').trim();
+            const qtdLote = Number(lote.quantidade_atual ?? lote.quantidade ?? 0);
+            if (numLote || valLote) {
+                const rotulo = `${numLote || `Lote #${lote.id}`}${qtdLote > 0 ? ` (${qtdLote})` : ''}${valLote ? ` • Val: ${valLote}` : ''}`;
+                atual.push({
+                    numeroLote: numLote,
+                    validade: valLote,
+                    rotulo
+                });
+            }
+            mapa.set(pid, atual);
+        });
         return mapa;
     }
+
+    async function carregarMapaLotesRelatorio() {
+        try {
+            const authToken = obterTokenRelatorio();
+            const resp = await fetch(
+                `${SUPABASE_URL}/rest/v1/lotes_produto?select=*&order=id.desc&limit=${LIMITE_ULTIMOS_30}`,
+                {
+                    headers: {
+                        apikey: SUPABASE_KEY,
+                        Authorization: `Bearer ${authToken}`
+                    }
+                }
+            );
+            if (!resp.ok) return new Map();
+            const linhas = await resp.json();
+            return montarMapaLotesDeLinhas(linhas);
+        } catch (e) {
+            console.error('Erro ao buscar lotes para o relatório:', e);
+            return new Map();
+        }
+    }
+
+    function reconstruirIndiceProdutos() {
+        const novoIndice = new Map();
+        if (!Array.isArray(dadosRelatorioAtuais)) {
+            indiceProdutosPorNome = novoIndice;
+            return;
+        }
+
+        for (const prod of dadosRelatorioAtuais) {
+            const chave = normalizarChaveMaterial(prod.produto);
+            if (!chave) continue;
+
+            const entry = novoIndice.get(chave) || {
+                estoqueAtual: 0,
+                lotesDetalhados: [],
+                lotesSet: new Set(),
+                unMedida: ''
+            };
+
+            entry.estoqueAtual += Number(prod.quantidade ?? 0);
+            if (Array.isArray(prod.lotes_detalhados)) {
+                entry.lotesDetalhados.push(...prod.lotes_detalhados);
+            }
+            const loteUnico = String(prod.lote_resumo || prod.numero_lote || '').trim();
+            if (loteUnico) {
+                loteUnico.split('•').map((s) => s.trim()).filter(Boolean).forEach((parte) => entry.lotesSet.add(parte));
+            }
+            if (!entry.unMedida && prod.un_medida) {
+                entry.unMedida = prod.un_medida;
+            }
+            novoIndice.set(chave, entry);
+        }
+
+        indiceProdutosPorNome = novoIndice;
+    }
+
     function garantirEstilosRelatorio() {
         if (document.getElementById('estilos-relatorio-gerencial')) return;
 
@@ -253,6 +299,17 @@ function iniciarRelatorioEstoque() {
                 gap: 9px;
                 color: #cbd5e1;
                 font-size: 12px;
+            }
+
+            #modal-relatorio-estoque .relatorio-aviso-limite {
+                margin: 0 0 14px;
+                padding: 10px 14px;
+                border-radius: 8px;
+                background: #fffbeb;
+                border: 1px solid #f59e0b;
+                color: #92400e;
+                font-size: 12px;
+                font-weight: 600;
             }
 
             #modal-relatorio-estoque .relatorio-acoes-topo {
@@ -716,10 +773,10 @@ function iniciarRelatorioEstoque() {
                 <div class="relatorio-bloco bloco-reposicao-ok">
                     <div class="bloco-cabecalho">
                         <h3>Reposição de Materiais</h3>
-                        <small>Estoque regular</small>
+                        <small>Estoque regular (últimos ${LIMITE_ULTIMOS_30} produtos)</small>
                     </div>
                     <p class="reposicao-msg-ok">
-                        Todos os produtos estão acima do limite mínimo.
+                        Todos os produtos (entre os últimos ${LIMITE_ULTIMOS_30}) estão acima do limite mínimo.
                     </p>
                 </div>
             `;
@@ -757,7 +814,7 @@ function iniciarRelatorioEstoque() {
             <div class="relatorio-bloco bloco-reposicao-alerta">
                 <div class="bloco-cabecalho">
                     <h3>Lista de Reposição</h3>
-                    <small>${lista.length} produto(s) precisam de atenção</small>
+                    <small>${lista.length} produto(s) entre os últimos ${LIMITE_ULTIMOS_30}</small>
                 </div>
 
                 <div class="reposicao-grid">${cards}</div>
@@ -771,10 +828,10 @@ function iniciarRelatorioEstoque() {
                 <div class="relatorio-bloco">
                     <div class="bloco-cabecalho">
                         <h3>Controle de Validade</h3>
-                        <small>Sem alertas</small>
+                        <small>Sem alertas (últimos ${LIMITE_ULTIMOS_30} produtos)</small>
                     </div>
                     <p class="reposicao-msg-ok">
-                        Nenhum produto com validade expirada.
+                        Nenhum produto vencido entre os últimos ${LIMITE_ULTIMOS_30} registros.
                     </p>
                 </div>
             `;
@@ -813,7 +870,7 @@ function iniciarRelatorioEstoque() {
             <div class="relatorio-bloco bloco-vencidos-alerta">
                 <div class="bloco-cabecalho">
                     <h3>Produtos com Validade Expirada</h3>
-                    <small>${lista.length} produto(s) vencido(s)</small>
+                    <small>${lista.length} vencido(s) entre os últimos ${LIMITE_ULTIMOS_30}</small>
                 </div>
 
                 <div class="vencidos-grid">${cards}</div>
@@ -865,7 +922,7 @@ function iniciarRelatorioEstoque() {
             <div class="relatorio-bloco">
                 <div class="bloco-cabecalho">
                     <h3>Distribuição por Categoria</h3>
-                    <small>${ordenadas.length} categoria(s)</small>
+                    <small>${ordenadas.length} categoria(s) (últimos ${LIMITE_ULTIMOS_30} produtos)</small>
                 </div>
 
                 <div class="categoria-grid">${cards}</div>
@@ -873,33 +930,13 @@ function iniciarRelatorioEstoque() {
         `;
     }
 
-    async function montarHistorico() {
-        const authToken = obterTokenRelatorio();
-        let historico = [];
-
-        try {
-            const resp = await fetch(
-                `${SUPABASE_URL}/rest/v1/movimentacoes_estoque?select=*&order=created_at.desc&limit=200`,
-                {
-                    headers: {
-                        apikey: SUPABASE_KEY,
-                        Authorization: `Bearer ${authToken}`
-                    }
-                }
-            );
-            if (resp.ok) {
-                historico = await resp.json();
-            }
-        } catch (e) {
-            historico = [];
-        }
-
-        if (!historico.length) {
+    function montarHistoricoDeDados(historico) {
+        if (!Array.isArray(historico) || !historico.length) {
             return `
                 <div class="relatorio-bloco">
                     <div class="bloco-cabecalho">
                         <h3>Histórico de Alterações</h3>
-                        <small>0 registros</small>
+                        <small>0 registros (limite: últimos ${LIMITE_ULTIMOS_30})</small>
                     </div>
                     <p class="relatorio-vazio">Nenhuma movimentação registrada.</p>
                 </div>
@@ -925,7 +962,7 @@ function iniciarRelatorioEstoque() {
             <div class="relatorio-bloco">
                 <div class="bloco-cabecalho">
                     <h3>Histórico de Alterações</h3>
-                    <small>${historico.length} registro(s)</small>
+                    <small>Últimos ${historico.length} registro(s) (limitado aos últimos ${LIMITE_ULTIMOS_30})</small>
                 </div>
 
                 <div class="relatorio-tabela-wrap">
@@ -948,34 +985,20 @@ function iniciarRelatorioEstoque() {
 
     function obterInfoProdutoPorMaterial(nomeMaterial) {
         const chave = normalizarChaveMaterial(nomeMaterial);
-        if (!chave || !Array.isArray(dadosRelatorioAtuais)) {
+        if (!chave) {
             return { estoqueAtual: null, loteResumo: '-', lotesDetalhados: [], unMedida: '' };
         }
 
-        const encontrados = dadosRelatorioAtuais.filter(
-            (prod) => normalizarChaveMaterial(prod.produto) === chave
-        );
-
-        if (!encontrados.length) {
+        const entry = indiceProdutosPorNome.get(chave);
+        if (!entry) {
             return { estoqueAtual: null, loteResumo: '-', lotesDetalhados: [], unMedida: '' };
         }
-
-        const estoqueAtual = encontrados.reduce((acc, p) => acc + Number(p.quantidade ?? 0), 0);
-        const lotesDetalhados = encontrados.flatMap((p) =>
-            Array.isArray(p.lotes_detalhados) ? p.lotes_detalhados : []
-        );
-        const lotesUnicos = [...new Set(
-            encontrados
-                .map((p) => String(p.lote_resumo || p.numero_lote || '').trim())
-                .filter(Boolean)
-        )];
-        const unMedida = encontrados[0]?.un_medida || '';
 
         return {
-            estoqueAtual,
-            loteResumo: lotesUnicos.length ? lotesUnicos.join(' • ') : '-',
-            lotesDetalhados,
-            unMedida
+            estoqueAtual: entry.estoqueAtual,
+            loteResumo: entry.lotesSet.size ? [...entry.lotesSet].join(' • ') : '-',
+            lotesDetalhados: entry.lotesDetalhados,
+            unMedida: entry.unMedida
         };
     }
 
@@ -1013,22 +1036,7 @@ function iniciarRelatorioEstoque() {
         return infoProd.loteResumo || '-';
     }
 
-    async function buscarDadosConsumoUnidade() {
-        const authToken = obterTokenRelatorio();
-        const headers = {
-            'Content-Type': 'application/json',
-            'apikey': SUPABASE_KEY,
-            'Authorization': `Bearer ${authToken}`
-        };
-
-        const [resEntregas, resUnidades] = await Promise.all([
-            fetch(`${SUPABASE_URL}/rest/v1/entregas_unidade?select=*&status_aprovacao=neq.pendente&order=competencia.desc,id.desc`, { headers }),
-            fetch(`${SUPABASE_URL}/rest/v1/unidades?select=id,nome&order=nome.asc`, { headers })
-        ]);
-
-        const entregas = resEntregas.ok ? await resEntregas.json() : [];
-        const unidades = resUnidades.ok ? await resUnidades.json() : [];
-
+    function normalizarEntregasUnidade(entregas, unidades) {
         const mapaUnidades = new Map();
         if (Array.isArray(unidades)) {
             unidades.forEach((u) => mapaUnidades.set(String(u.id), u.nome || `Unidade #${u.id}`));
@@ -1050,34 +1058,12 @@ function iniciarRelatorioEstoque() {
         });
     }
 
-    async function montarBlocoSaidasPendentes() {
-        const authToken = obterTokenRelatorio();
-        const headers = {
-            'Content-Type': 'application/json',
-            'apikey': SUPABASE_KEY,
-            'Authorization': `Bearer ${authToken}`
-        };
+    function montarBlocoSaidasPendentesDeDados(pendentes, unidades) {
+        if (!Array.isArray(pendentes) || !pendentes.length) return '';
 
-        let pendentes = [];
-        let mapaUnidades = new Map();
-        try {
-            const [resPend, resUni] = await Promise.all([
-                fetch(`${SUPABASE_URL}/rest/v1/entregas_unidade?select=*&status_aprovacao=eq.pendente&order=id.desc`, { headers }),
-                fetch(`${SUPABASE_URL}/rest/v1/unidades?select=id,nome`, { headers })
-            ]);
-            if (resPend.ok) {
-                const dados = await resPend.json();
-                pendentes = Array.isArray(dados) ? dados : [];
-            }
-            if (resUni.ok) {
-                const unis = await resUni.json();
-                mapaUnidades = new Map((Array.isArray(unis) ? unis : []).map((u) => [String(u.id), u.nome]));
-            }
-        } catch (e) {
-            pendentes = [];
-        }
-
-        if (!pendentes.length) return '';
+        const mapaUnidades = new Map(
+            (Array.isArray(unidades) ? unidades : []).map((u) => [String(u.id), u.nome])
+        );
 
         const linhas = pendentes.map((reg) => {
             const nomeUnidade = mapaUnidades.get(String(reg.unidade_id)) || `Unidade #${reg.unidade_id || '-'}`;
@@ -1101,7 +1087,7 @@ function iniciarRelatorioEstoque() {
             <div class="relatorio-bloco bloco-reposicao-alerta" id="bloco-saidas-pendentes">
                 <div class="bloco-cabecalho">
                     <h3>Saídas Aguardando Confirmação</h3>
-                    <small>${pendentes.length} saída(s) pendente(s) de aprovação</small>
+                    <small>${pendentes.length} pendente(s) (últimos ${LIMITE_ULTIMOS_30})</small>
                 </div>
                 <div class="relatorio-tabela-wrap">
                     <table class="relatorio-tabela">
@@ -1544,33 +1530,56 @@ function iniciarRelatorioEstoque() {
 
         conteudo.innerHTML = `
             <div class="relatorio-carregando">
-                Carregando informações do estoque...
+                Carregando informações do estoque (últimos ${LIMITE_ULTIMOS_30} registros)...
             </div>
         `;
 
         try {
             const authToken = obterTokenRelatorio();
+            const headers = {
+                'Content-Type': 'application/json',
+                'apikey': SUPABASE_KEY,
+                'Authorization': `Bearer ${authToken}`
+            };
 
-            const [resposta, mapaLotes] = await Promise.all([
-                fetch(
-                    `${SUPABASE_URL}/rest/v1/produtos?select=*&order=id.desc`,
-                    {
-                        method: 'GET',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            'apikey': SUPABASE_KEY,
-                            'Authorization': `Bearer ${authToken}`
-                        }
-                    }
-                ),
-                carregarMapaLotesRelatorio()
+            const [
+                respProdutos,
+                respLotes,
+                respEntregas,
+                respUnidades,
+                respPendentes,
+                respHistorico
+            ] = await Promise.all([
+                fetch(`${SUPABASE_URL}/rest/v1/produtos?select=*&order=id.desc&limit=${LIMITE_ULTIMOS_30}`, { method: 'GET', headers }),
+                fetch(`${SUPABASE_URL}/rest/v1/lotes_produto?select=*&order=id.desc&limit=${LIMITE_ULTIMOS_30}`, { method: 'GET', headers }),
+                fetch(`${SUPABASE_URL}/rest/v1/entregas_unidade?select=*&status_aprovacao=neq.pendente&order=competencia.desc,id.desc&limit=${LIMITE_ULTIMOS_30}`, { method: 'GET', headers }),
+                fetch(`${SUPABASE_URL}/rest/v1/unidades?select=id,nome&order=nome.asc`, { method: 'GET', headers }),
+                fetch(`${SUPABASE_URL}/rest/v1/entregas_unidade?select=*&status_aprovacao=eq.pendente&order=id.desc&limit=${LIMITE_ULTIMOS_30}`, { method: 'GET', headers }),
+                fetch(`${SUPABASE_URL}/rest/v1/movimentacoes_estoque?select=*&order=created_at.desc&limit=${LIMITE_ULTIMOS_30}`, { method: 'GET', headers })
             ]);
 
-            if (!resposta.ok) {
-                throw new Error(`Erro HTTP ${resposta.status}: ${await resposta.text()}`);
+            if (!respProdutos.ok) {
+                throw new Error(`Erro HTTP ${respProdutos.status}: ${await respProdutos.text()}`);
             }
 
-            const itens = await resposta.json();
+            const [
+                itens,
+                linhasLotes,
+                entregasBrutas,
+                unidadesBrutas,
+                pendentesBrutas,
+                historicoBruto
+            ] = await Promise.all([
+                respProdutos.json(),
+                respLotes.ok ? respLotes.json() : [],
+                respEntregas.ok ? respEntregas.json() : [],
+                respUnidades.ok ? respUnidades.json() : [],
+                respPendentes.ok ? respPendentes.json() : [],
+                respHistorico.ok ? respHistorico.json() : []
+            ]);
+
+            const mapaLotes = montarMapaLotesDeLinhas(linhasLotes);
+
             dadosRelatorioAtuais = (Array.isArray(itens) ? itens : []).map((item) => {
                 const lotesProd = mapaLotes.get(String(item.id ?? '').trim()) || [];
                 const loteProduto = String(
@@ -1596,8 +1605,10 @@ function iniciarRelatorioEstoque() {
                 };
             });
 
-            const entregasUnidade = await buscarDadosConsumoUnidade();
-            const htmlPendentes = await montarBlocoSaidasPendentes();
+            reconstruirIndiceProdutos();
+
+            const entregasUnidade = normalizarEntregasUnidade(entregasBrutas, unidadesBrutas);
+            const htmlPendentes = montarBlocoSaidasPendentesDeDados(pendentesBrutas, unidadesBrutas);
             const mesesDisponiveis = [...new Set(entregasUnidade.map((e) => e.competencia))].sort().reverse();
             const unidadesDisponiveis = [...new Set(entregasUnidade.map((e) => e.unidadeNome))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
 
@@ -1611,6 +1622,8 @@ function iniciarRelatorioEstoque() {
                 <span>Gerado em: <strong>${escaparHtml(dataHora)}</strong></span>
                 <span>•</span>
                 <span>Responsável: <strong>${escaparHtml(responsavelRelatorio)}</strong></span>
+                <span>•</span>
+                <span>Recorte: <strong>Últimos ${LIMITE_ULTIMOS_30} registros por consulta</strong></span>
             `;
 
             const totalProdutos = dadosRelatorioAtuais.length;
@@ -1647,6 +1660,10 @@ function iniciarRelatorioEstoque() {
             );
 
             conteudo.innerHTML = `
+                <div class="relatorio-aviso-limite">
+                    Aviso de desempenho: para abrir mais rápido, este relatório considera apenas os últimos ${LIMITE_ULTIMOS_30} registros de cada tabela consultada (produtos, lotes, entregas e histórico).
+                </div>
+
                 ${htmlPendentes}
 
                 <div class="relatorio-filtros-inline" style="margin-top: 16px; margin-bottom: 16px;">
@@ -1657,14 +1674,14 @@ function iniciarRelatorioEstoque() {
                 <div id="painel-relatorio-geral">
                     <div class="relatorio-secao-titulo">
                         <h3>Visão Geral do Estoque</h3>
-                        <small>Indicadores atualizados em tempo real</small>
+                        <small>Baseado nos últimos ${LIMITE_ULTIMOS_30} produtos</small>
                     </div>
 
                     <div class="relatorio-resumo-grid">
                         <div class="relatorio-kpi">
                             <span>Total de Produtos</span>
                             <strong>${totalProdutos.toLocaleString('pt-BR')}</strong>
-                            <small>Produtos cadastrados</small>
+                            <small>Últimos ${LIMITE_ULTIMOS_30} cadastrados</small>
                         </div>
 
                         <div class="relatorio-kpi destaque-azul">
@@ -1698,7 +1715,7 @@ function iniciarRelatorioEstoque() {
 
                     ${montarBlocoVencidos(itensVencidos)}
 
-                    ${await montarHistorico()}
+                    ${montarHistoricoDeDados(historicoBruto)}
 
                     <div class="relatorio-bloco">
                         <div class="bloco-cabecalho relatorio-tabela-controles">
@@ -1746,7 +1763,7 @@ function iniciarRelatorioEstoque() {
 
                         <div style="margin-top:14px;color:#778397;font-size:11px"
                             id="total-itens-relatorio">
-                            Exibindo ${totalProdutos} produtos
+                            Exibindo ${totalProdutos} produtos (limitado aos últimos ${LIMITE_ULTIMOS_30})
                         </div>
                     </div>
                 </div>
@@ -1757,7 +1774,7 @@ function iniciarRelatorioEstoque() {
                             <div>
                                 <h3>Consumo por Unidade e Mês</h3>
                                 <small id="resumo-consumo-unidade">
-                                    ${entregasUnidade.length} entrega(s) • ${totalConsumidoUnidades.toLocaleString('pt-BR')} unidade(s) consumida(s)
+                                    ${entregasUnidade.length} entrega(s) • ${totalConsumidoUnidades.toLocaleString('pt-BR')} unidade(s) consumida(s) (últimos ${LIMITE_ULTIMOS_30})
                                 </small>
                             </div>
 
@@ -1890,7 +1907,7 @@ function iniciarRelatorioEstoque() {
                 </div>
 
                 <div class="relatorio-rodape">
-                    MACHSoft • Sistema de Controle de Estoque
+                    MACHSoft • Sistema de Controle de Estoque (Recorte: últimos ${LIMITE_ULTIMOS_30} registros)
                     <br>
                     Documento gerado automaticamente pelo sistema.
                 </div>
@@ -1963,7 +1980,7 @@ function iniciarRelatorioEstoque() {
                 corpoTabela.innerHTML = montarLinhasTabela(filtrados, totalUnidades);
 
                 totalEl.textContent =
-                    `Exibindo ${filtrados.length} de ${totalProdutos} produtos`;
+                    `Exibindo ${filtrados.length} de ${totalProdutos} produtos (limitado aos últimos ${LIMITE_ULTIMOS_30})`;
             }
 
             inputFiltro.addEventListener('input', aplicarFiltros);
@@ -1997,7 +2014,7 @@ function iniciarRelatorioEstoque() {
                 const totalQtd = filtrados.reduce((acc, r) => acc + r.quantidade_entregue, 0);
                 if (corpoConsumo) corpoConsumo.innerHTML = montarLinhasConsumoUnidade(filtrados);
                 if (resumoConsumo) {
-                    resumoConsumo.textContent = `${filtrados.length} entrega(s) • ${totalQtd.toLocaleString('pt-BR')} unidade(s) consumida(s)`;
+                    resumoConsumo.textContent = `${filtrados.length} entrega(s) • ${totalQtd.toLocaleString('pt-BR')} unidade(s) consumida(s) (últimos ${LIMITE_ULTIMOS_30})`;
                 }
                 if (pctEl) pctEl.innerHTML = montarResumoPercentualUnidade(filtrados);
                 if (detalheMatEl) detalheMatEl.innerHTML = montarDetalheUnidadeMaterial(filtrados);
@@ -2028,4 +2045,3 @@ function iniciarRelatorioEstoque() {
         abrirRelatorio();
     });
 }
-// na saída o lote for salvo com outro nome de coluna ou só no `detalhe` da movimentação, manda o trecho que salva a saída que eu encaixo direto.
