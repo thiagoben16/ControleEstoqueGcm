@@ -349,7 +349,7 @@ function iniciarLeitorCodigoBarras() {
 
             const chave = ehSaida() ? `id:${encontrado.id}|lote:${loteIdSel || 'auto'}` : `id:${encontrado.id}|num:${numLoteDigitado || 'sem-lote'}`;
             const novaQtd = (fila.get(chave)?.qtd || 0) + qtdAdd;
-            if (ehSaida() && (novaQtd > disponivel || (loteIdSel && novaQtd > maxLoteAtual))) {
+            if (ehSaida() && (novaQtd > disponivel || novaQtd > maxLoteAtual)) {
                 alert(`Estoque disponível para "${encontrado.produto}": ${loteIdSel ? maxLoteAtual : disponivel}.`);
                 return;
             }
@@ -506,7 +506,7 @@ function iniciarLeitorCodigoBarras() {
             }
             if (ehMov() && fila.has(chave)) {
                 const item = fila.get(chave);
-                if (ehSaida() && (item.qtd + 1 > item.estoque || (item.loteId && item.qtd + 1 > item.maxLote))) {
+                if (ehSaida() && (item.qtd + 1 > item.estoque || item.qtd + 1 > item.maxLote)) {
                     alert(`Estoque disponível: ${item.loteId ? item.maxLote : item.estoque}.`);
                     inputCodigo.select();
                     return;

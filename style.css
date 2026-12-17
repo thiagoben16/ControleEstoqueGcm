@@ -1294,3 +1294,663 @@ td.col-acoes .btn-acao {
     overflow-wrap: anywhere !important;
     word-break: break-all !important;
 }
+
+
+/* relatorio/*/
+
+#modal-relatorio-estoque {
+    position: fixed;
+    inset: 0;
+    z-index: 99999;
+    display: none;
+    align-items: flex-start;
+    justify-content: center;
+    padding: 25px;
+    overflow-y: auto;
+    background: rgba(15, 23, 42, .75);
+    backdrop-filter: blur(5px);
+    font-family: Arial, Helvetica, sans-serif;
+    color: #263449;
+}
+
+#modal-relatorio-estoque * {
+    box-sizing: border-box;
+}
+
+#modal-relatorio-estoque .modal-relatorio-caixa {
+    width: 100%;
+    max-width: 1280px;
+    background: #f4f6fa;
+    border-radius: 18px;
+    overflow: hidden;
+    box-shadow: 0 20px 70px rgba(0, 0, 0, .25);
+}
+
+#modal-relatorio-estoque .modal-relatorio-topo {
+    background: #202b3a;
+    color: white;
+    padding: 28px 35px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 20px;
+    border-bottom: 5px solid #d69b35;
+}
+
+#modal-relatorio-estoque .relatorio-selo {
+    display: inline-block;
+    color: #f4c66e;
+    border: 1px solid #92713a;
+    background: rgba(214, 155, 53, .12);
+    padding: 8px 13px;
+    border-radius: 30px;
+    font-size: 10px;
+    font-weight: bold;
+    letter-spacing: 2px;
+}
+
+#modal-relatorio-estoque .modal-relatorio-topo h2 {
+    font-size: 28px;
+    margin: 15px 0 9px;
+    color: white;
+}
+
+#modal-relatorio-estoque .relatorio-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 9px;
+    color: #cbd5e1;
+    font-size: 12px;
+}
+
+#modal-relatorio-estoque .relatorio-aviso-limite {
+    margin: 0 0 14px;
+    padding: 10px 14px;
+    border-radius: 8px;
+    background: #f0fdf4;
+    border: 1px solid #86efac;
+    color: #166534;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+#modal-relatorio-estoque .relatorio-paginacao {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-top: 12px;
+    font-size: 12px;
+    color: #64748b;
+}
+
+#modal-relatorio-estoque .relatorio-paginacao-botoes {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+#modal-relatorio-estoque .relatorio-paginacao button {
+    padding: 6px 12px;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    background: #fff;
+    color: #263449;
+    font-weight: 700;
+    cursor: pointer;
+    font-size: 11px;
+}
+
+#modal-relatorio-estoque .relatorio-paginacao button:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+#modal-relatorio-estoque .relatorio-acoes-topo {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+#modal-relatorio-estoque .relatorio-acoes-topo button {
+    border: none;
+    border-radius: 8px;
+    padding: 12px 17px;
+    cursor: pointer;
+    font-weight: bold;
+}
+
+#modal-relatorio-estoque .btn-relatorio-imprimir {
+    background: #d69b35;
+    color: #202b3a;
+}
+
+#modal-relatorio-estoque .btn-relatorio-csv {
+    background: #16a36a;
+    color: #ffffff;
+}
+
+#modal-relatorio-estoque .btn-relatorio-fechar {
+    background: #39485c;
+    color: white;
+}
+
+#modal-relatorio-estoque .relatorio-conteudo {
+    padding: 28px;
+}
+
+#modal-relatorio-estoque .relatorio-carregando {
+    padding: 24px;
+    text-align: center;
+    color: #475569;
+    font-size: 13px;
+}
+
+#modal-relatorio-estoque .relatorio-secao-titulo {
+    margin: 28px 0 15px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+#modal-relatorio-estoque .relatorio-secao-titulo h3 {
+    margin: 0;
+    font-size: 17px;
+    color: #253449;
+}
+
+#modal-relatorio-estoque .relatorio-secao-titulo small {
+    color: #718096;
+}
+
+#modal-relatorio-estoque .relatorio-resumo-grid {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 14px;
+}
+
+#modal-relatorio-estoque .relatorio-kpi {
+    background: white;
+    padding: 20px;
+    border-radius: 12px;
+    border: 1px solid #e4e9f0;
+    border-top: 4px solid #64748b;
+    box-shadow: 0 4px 12px rgba(30, 41, 59, .04);
+    min-width: 0;
+}
+
+#modal-relatorio-estoque .relatorio-kpi span {
+    display: block;
+    font-size: 10px;
+    font-weight: bold;
+    color: #718096;
+    text-transform: uppercase;
+    letter-spacing: .5px;
+}
+
+#modal-relatorio-estoque .relatorio-kpi strong {
+    display: block;
+    font-size: 30px;
+    margin: 12px 0 6px;
+    color: #263449;
+    overflow-wrap: anywhere;
+}
+
+#modal-relatorio-estoque .relatorio-kpi small {
+    font-size: 11px;
+    color: #8995a5;
+}
+
+#modal-relatorio-estoque .destaque-ok {
+    border-top-color: #16a36a;
+}
+
+#modal-relatorio-estoque .destaque-alerta {
+    border-top-color: #e99a27;
+}
+
+#modal-relatorio-estoque .destaque-aviso {
+    border-top-color: #dc4444;
+}
+
+#modal-relatorio-estoque .destaque-azul {
+    border-top-color: #3985d6;
+}
+
+#modal-relatorio-estoque .relatorio-bloco {
+    background: white;
+    border: 1px solid #e4e9f0;
+    border-radius: 13px;
+    padding: 22px;
+    margin-top: 20px;
+    box-shadow: 0 4px 12px rgba(30, 41, 59, .035);
+}
+
+#modal-relatorio-estoque .bloco-cabecalho {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    border-bottom: 1px solid #e8edf3;
+    padding-bottom: 15px;
+    margin-bottom: 17px;
+}
+
+#modal-relatorio-estoque .bloco-cabecalho h3 {
+    margin: 0;
+    font-size: 16px;
+    color: #27364a;
+}
+
+#modal-relatorio-estoque .bloco-cabecalho small {
+    color: #778397;
+}
+
+#modal-relatorio-estoque .bloco-reposicao-alerta {
+    border-left: 4px solid #e99a27;
+}
+
+#modal-relatorio-estoque .bloco-vencidos-alerta {
+    border-left: 4px solid #dc4444;
+}
+
+#modal-relatorio-estoque .reposicao-grid,
+#modal-relatorio-estoque .vencidos-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 13px;
+}
+
+#modal-relatorio-estoque .reposicao-card {
+    padding: 17px;
+    background: #fff9f0;
+    border: 1px solid #f4dfbd;
+    border-radius: 10px;
+    break-inside: avoid;
+}
+
+#modal-relatorio-estoque .reposicao-card.zerado {
+    background: #fff4ef;
+    border-color: #f1c9b7;
+}
+
+#modal-relatorio-estoque .reposicao-topo,
+#modal-relatorio-estoque .vencido-topo {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+}
+
+#modal-relatorio-estoque .reposicao-topo strong,
+#modal-relatorio-estoque .vencido-topo strong {
+    font-size: 13px;
+    color: #29364a;
+    overflow-wrap: anywhere;
+}
+
+#modal-relatorio-estoque .reposicao-tag {
+    white-space: nowrap;
+    background: #ffedbd;
+    color: #885312;
+    border-radius: 20px;
+    padding: 6px 9px;
+    font-size: 10px;
+    font-weight: bold;
+}
+
+#modal-relatorio-estoque .reposicao-subinfo {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin: 15px 0;
+    color: #758196;
+    font-size: 11px;
+}
+
+#modal-relatorio-estoque .reposicao-metricas {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+    padding-top: 12px;
+    border-top: 1px solid #eadfcf;
+    font-size: 11px;
+    color: #667085;
+}
+
+#modal-relatorio-estoque .reposicao-metricas strong {
+    color: #29364a;
+}
+
+#modal-relatorio-estoque .vencido-card {
+    background: #fff6f6;
+    border: 1px solid #f2d2d2;
+    border-radius: 10px;
+    padding: 17px;
+    break-inside: avoid;
+}
+
+#modal-relatorio-estoque .vencido-id {
+    display: block;
+    font-size: 10px;
+    color: #9b4b4b;
+    margin-bottom: 7px;
+    overflow-wrap: anywhere;
+}
+
+#modal-relatorio-estoque .vencido-badge {
+    background: #fee2e2;
+    color: #b42323;
+    padding: 6px 9px;
+    border-radius: 20px;
+    font-size: 10px;
+    font-weight: bold;
+}
+
+#modal-relatorio-estoque .vencido-data-destaque {
+    margin-top: 15px;
+    background: #feecec;
+    border: 1px solid #f4d1d1;
+    border-radius: 8px;
+    padding: 12px;
+    font-size: 12px;
+    color: #923e3e;
+}
+
+#modal-relatorio-estoque .vencido-data-destaque strong {
+    margin-left: 5px;
+}
+
+#modal-relatorio-estoque .vencido-rodape-info {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 13px;
+    color: #788397;
+    font-size: 11px;
+}
+
+#modal-relatorio-estoque .categoria-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+}
+
+#modal-relatorio-estoque .categoria-card {
+    padding: 15px;
+    background: #f8fafc;
+    border: 1px solid #e6ebf1;
+    border-radius: 10px;
+    break-inside: avoid;
+}
+
+#modal-relatorio-estoque .categoria-card strong {
+    display: block;
+    font-size: 13px;
+    color: #344256;
+    overflow-wrap: anywhere;
+}
+
+#modal-relatorio-estoque .categoria-card small {
+    display: block;
+    color: #8490a1;
+    margin-top: 6px;
+    font-size: 11px;
+}
+
+#modal-relatorio-estoque .categoria-barra {
+    height: 7px;
+    background: #e5eaf1;
+    border-radius: 10px;
+    margin-top: 12px;
+    overflow: hidden;
+}
+
+#modal-relatorio-estoque .categoria-barra span {
+    display: block;
+    height: 100%;
+    background: #3985d6;
+    border-radius: inherit;
+}
+
+#modal-relatorio-estoque .relatorio-filtros-inline {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+#modal-relatorio-estoque .relatorio-filtros-inline input,
+#modal-relatorio-estoque .relatorio-filtros-inline select {
+    padding: 10px 12px;
+    border: 1px solid #dce3ec;
+    border-radius: 7px;
+    background: white;
+    color: #344256;
+    font-size: 12px;
+    min-width: 180px;
+}
+
+#modal-relatorio-estoque .relatorio-tabela-wrap {
+    width: 100%;
+    overflow-x: auto;
+}
+
+#modal-relatorio-estoque .relatorio-tabela {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 11px;
+    min-width: 1040px;
+}
+
+#modal-relatorio-estoque .relatorio-tabela th {
+    background: #263449;
+    color: white;
+    padding: 13px 10px;
+    text-align: left;
+    white-space: nowrap;
+}
+
+#modal-relatorio-estoque .relatorio-tabela td {
+    padding: 12px 10px;
+    border-bottom: 1px solid #edf0f4;
+    color: #566477;
+    vertical-align: middle;
+}
+
+#modal-relatorio-estoque .relatorio-tabela tbody tr:nth-child(even) {
+    background: #f8fafc;
+}
+
+#modal-relatorio-estoque .relatorio-tabela tbody tr:hover {
+    background: #edf4fc;
+}
+
+#modal-relatorio-estoque .relatorio-tabela td strong {
+    color: #29364a;
+}
+
+#modal-relatorio-estoque .badge {
+    display: inline-block;
+    padding: 6px 9px;
+    border-radius: 20px;
+    font-size: 10px;
+    font-weight: bold;
+    white-space: nowrap;
+}
+
+#modal-relatorio-estoque .badge.baixo {
+    background: #fff0d5;
+    color: #a45d0b;
+}
+
+#modal-relatorio-estoque .badge.normal {
+    background: #dcfce9;
+    color: #167747;
+}
+
+#modal-relatorio-estoque .badge-validade-vencida {
+    color: #b42323;
+    font-weight: bold;
+}
+
+#modal-relatorio-estoque .linha-vencida {
+    background: #fff3f3 !important;
+}
+
+#modal-relatorio-estoque .relatorio-vazio,
+#modal-relatorio-estoque .reposicao-msg-ok {
+    padding: 22px;
+    text-align: center;
+    color: #718096;
+    font-size: 13px;
+}
+
+#modal-relatorio-estoque .relatorio-rodape {
+    padding: 22px;
+    text-align: center;
+    color: #8a96a6;
+    font-size: 10px;
+    border-top: 1px solid #e4e9f0;
+}
+
+@media (max-width: 900px) {
+    #modal-relatorio-estoque .relatorio-resumo-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    #modal-relatorio-estoque .categoria-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 600px) {
+    #modal-relatorio-estoque {
+        padding: 8px;
+    }
+
+    #modal-relatorio-estoque .modal-relatorio-topo {
+        padding: 20px;
+        flex-direction: column;
+        align-items: flex-start;
+    }
+
+    #modal-relatorio-estoque .modal-relatorio-topo h2 {
+        font-size: 23px;
+    }
+
+    #modal-relatorio-estoque .relatorio-conteudo {
+        padding: 14px;
+    }
+
+    #modal-relatorio-estoque .relatorio-resumo-grid,
+    #modal-relatorio-estoque .reposicao-grid,
+    #modal-relatorio-estoque .vencidos-grid,
+    #modal-relatorio-estoque .categoria-grid {
+        grid-template-columns: 1fr;
+    }
+
+    #modal-relatorio-estoque .bloco-cabecalho {
+        align-items: flex-start;
+        flex-direction: column;
+    }
+
+    #modal-relatorio-estoque .relatorio-filtros-inline {
+        width: 100%;
+        flex-direction: column;
+    }
+
+    #modal-relatorio-estoque .relatorio-filtros-inline input,
+    #modal-relatorio-estoque .relatorio-filtros-inline select {
+        width: 100%;
+    }
+}
+
+@media print {
+    @page {
+        size: A4 landscape;
+        margin: 10mm;
+    }
+
+    body * {
+        visibility: hidden !important;
+    }
+
+    #modal-relatorio-estoque,
+    #modal-relatorio-estoque * {
+        visibility: visible !important;
+    }
+
+    #modal-relatorio-estoque {
+        position: absolute !important;
+        display: block !important;
+        inset: 0 !important;
+        padding: 0 !important;
+        overflow: visible !important;
+        background: white !important;
+        backdrop-filter: none !important;
+    }
+
+    #modal-relatorio-estoque .modal-relatorio-caixa {
+        width: 100% !important;
+        max-width: none !important;
+        box-shadow: none !important;
+        border-radius: 0 !important;
+        overflow: visible !important;
+        background: white !important;
+    }
+
+    #modal-relatorio-estoque .modal-relatorio-topo {
+        padding: 18px 22px !important;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+    }
+
+    #modal-relatorio-estoque .relatorio-acoes-topo,
+    #modal-relatorio-estoque .relatorio-paginacao {
+        display: none !important;
+    }
+
+    #modal-relatorio-estoque .relatorio-conteudo {
+        padding: 15px 0 !important;
+    }
+
+    #modal-relatorio-estoque .relatorio-bloco,
+    #modal-relatorio-estoque .relatorio-kpi,
+    #modal-relatorio-estoque .reposicao-card,
+    #modal-relatorio-estoque .vencido-card,
+    #modal-relatorio-estoque .categoria-card {
+        break-inside: avoid;
+        box-shadow: none !important;
+    }
+
+    #modal-relatorio-estoque .relatorio-tabela-wrap {
+        overflow: visible !important;
+    }
+
+    #modal-relatorio-estoque .relatorio-tabela {
+        min-width: 0 !important;
+        font-size: 9px !important;
+    }
+
+    #modal-relatorio-estoque .relatorio-tabela th {
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+    }
+
+    #modal-relatorio-estoque .relatorio-tabela td,
+    #modal-relatorio-estoque .relatorio-tabela th {
+        padding: 7px 5px !important;
+    }
+
+    #modal-relatorio-estoque .relatorio-bloco {
+        margin-top: 12px !important;
+        padding: 15px !important;
+    }
+
+    #modal-relatorio-estoque .relatorio-rodape {
+        padding: 12px;
+    }
+}

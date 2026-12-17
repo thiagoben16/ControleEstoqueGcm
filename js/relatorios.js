@@ -1,14 +1,17 @@
+
 function iniciarRelatorioEstoque() {
     const btnRelatorio = document.getElementById('btn-relatorio');
     if (!btnRelatorio) return;
 
-    const LIMITE_ULTIMOS_30 = 30;
+    const TAMANHO_PAGINA_30 = 30;
     let modalRelatorio = document.getElementById('modal-relatorio-estoque');
     let dadosRelatorioAtuais = [];
     let indiceProdutosPorNome = new Map();
+    let obterFiltradosInventarioAtual = null;
 
     function obterTokenRelatorio() {
         return (typeof token !== 'undefined' && token) ||
+            localStorage.getItem('tokenEstoque') ||
             localStorage.getItem('token') ||
             localStorage.getItem('authToken') ||
             (typeof SUPABASE_KEY !== 'undefined' ? SUPABASE_KEY : '');
@@ -19,6 +22,7 @@ function iniciarRelatorioEstoque() {
             (typeof userName !== 'undefined' ? userName : ''),
             (typeof usuario !== 'undefined' ? usuario : ''),
             (typeof responsavel !== 'undefined' ? responsavel : ''),
+            localStorage.getItem('usuarioNome'),
             localStorage.getItem('userName'),
             localStorage.getItem('usuario'),
             localStorage.getItem('responsavel'),
@@ -40,16 +44,37 @@ function iniciarRelatorioEstoque() {
         return '';
     }
 
-    async function ehAprovadorSaidaNoBanco() {
-        if (typeof window.ehAprovadorSaida === 'function') {
-            try {
-                const res = await window.ehAprovadorSaida();
-                if (typeof res === 'boolean') return res;
-            } catch (e) {
-                console.error('Erro ao executar window.ehAprovadorSaida:', e);
+    async function buscarTodasPaginasSupabase(baseUrl, headers, tamanhoPagina = 500) {
+        const acumulador = [];
+        let offset = 0;
+
+        while (true) {
+            const sep = baseUrl.includes('?') ? '&' : '?';
+            const urlPagina = `${baseUrl}${sep}limit=${tamanhoPagina}&offset=${offset}`;
+            const resp = await fetch(urlPagina, { method: 'GET', headers });
+
+            if (!resp.ok) {
+                if (offset === 0) {
+                    throw new Error(`Erro HTTP ${resp.status}: ${await resp.text()}`);
+                }
+                break;
             }
+
+            const loteLinhas = await resp.json();
+            if (!Array.isArray(loteLinhas) || !loteLinhas.length) {
+                break;
+            }
+
+            acumulador.push(...loteLinhas);
+
+            if (loteLinhas.length < tamanhoPagina) {
+                break;
+            }
+
+            offset += tamanhoPagina;
         }
-        return false;
+
+        return acumulador;
     }
 
     function escaparHtml(texto) {
@@ -120,13 +145,16 @@ function iniciarRelatorioEstoque() {
         const qtd = Number(item.quantidade ?? 0);
         const minimo = Number(item.estoque_minimo ?? 30);
         const status = String(item.status || 'ativo').toLowerCase().trim();
+        const coberturaPct = minimo > 0 ? Math.round((qtd / minimo) * 100) : 100;
 
         if (qtd <= 0 || status === 'inativo' || status === 'comprar') {
             return {
                 label: 'Comprar',
                 badgeClasse: 'baixo',
                 precisaReposicao: true,
-                falta: Math.max(minimo - qtd, 1)
+                falta: Math.max(minimo - qtd, 1),
+                prioridade: 1,
+                coberturaPct
             };
         }
 
@@ -135,7 +163,9 @@ function iniciarRelatorioEstoque() {
                 label: 'Estoque Baixo',
                 badgeClasse: 'baixo',
                 precisaReposicao: true,
-                falta: Math.max(minimo - qtd, 0)
+                falta: Math.max(minimo - qtd, 0),
+                prioridade: 2,
+                coberturaPct
             };
         }
 
@@ -143,7 +173,9 @@ function iniciarRelatorioEstoque() {
             label: 'Normal',
             badgeClasse: 'normal',
             precisaReposicao: false,
-            falta: 0
+            falta: 0,
+            prioridade: 3,
+            coberturaPct
         };
     }
 
@@ -160,38 +192,26 @@ function iniciarRelatorioEstoque() {
             ).trim();
             const valLote = String(lote.validade ?? lote.data_validade ?? '').trim();
             const qtdLote = Number(lote.quantidade_atual ?? lote.quantidade ?? 0);
-            if (numLote || valLote) {
-                const rotulo = `${numLote || `Lote #${lote.id}`}${qtdLote > 0 ? ` (${qtdLote})` : ''}${valLote ? ` • Val: ${valLote}` : ''}`;
+            const seiLote = String(lote.sei || '').trim();
+            const empLote = String(lote.empenho || '').trim();
+            const extraDocs = [
+                seiLote ? `SEI: ${seiLote}` : '',
+                empLote ? `Emp: ${empLote}` : ''
+            ].filter(Boolean).join(' • ');
+
+            if (numLote || valLote || extraDocs) {
+                const rotulo = `${numLote || `Lote #${lote.id}`}${qtdLote > 0 ? ` (${qtdLote})` : ''}${valLote ? ` • Val: ${valLote}` : ''}${extraDocs ? ` • ${extraDocs}` : ''}`;
                 atual.push({
                     numeroLote: numLote,
                     validade: valLote,
+                    sei: seiLote,
+                    empenho: empLote,
                     rotulo
                 });
             }
             mapa.set(pid, atual);
         });
         return mapa;
-    }
-
-    async function carregarMapaLotesRelatorio() {
-        try {
-            const authToken = obterTokenRelatorio();
-            const resp = await fetch(
-                `${SUPABASE_URL}/rest/v1/lotes_produto?select=*&order=id.desc&limit=${LIMITE_ULTIMOS_30}`,
-                {
-                    headers: {
-                        apikey: SUPABASE_KEY,
-                        Authorization: `Bearer ${authToken}`
-                    }
-                }
-            );
-            if (!resp.ok) return new Map();
-            const linhas = await resp.json();
-            return montarMapaLotesDeLinhas(linhas);
-        } catch (e) {
-            console.error('Erro ao buscar lotes para o relatório:', e);
-            return new Map();
-        }
     }
 
     function reconstruirIndiceProdutos() {
@@ -229,490 +249,1178 @@ function iniciarRelatorioEstoque() {
         indiceProdutosPorNome = novoIndice;
     }
 
-    function garantirEstilosRelatorio() {
-        if (document.getElementById('estilos-relatorio-gerencial')) return;
-
-        const style = document.createElement('style');
-        style.id = 'estilos-relatorio-gerencial';
-
-        style.textContent = `
-            #modal-relatorio-estoque {
-                position: fixed;
-                inset: 0;
-                z-index: 99999;
-                display: none;
-                align-items: flex-start;
-                justify-content: center;
-                padding: 25px;
-                overflow-y: auto;
-                background: rgba(15, 23, 42, .75);
-                backdrop-filter: blur(5px);
-                font-family: Arial, Helvetica, sans-serif;
-                color: #263449;
-            }
-
-            #modal-relatorio-estoque * {
-                box-sizing: border-box;
-            }
-
-            #modal-relatorio-estoque .modal-relatorio-caixa {
-                width: 100%;
-                max-width: 1250px;
-                background: #f4f6fa;
-                border-radius: 18px;
-                overflow: hidden;
-                box-shadow: 0 20px 70px rgba(0,0,0,.25);
-            }
-
-            #modal-relatorio-estoque .modal-relatorio-topo {
-                background: #202b3a;
-                color: white;
-                padding: 28px 35px;
-                display: flex;
-                justify-content: space-between;
-                align-items: center;
-                gap: 20px;
-                border-bottom: 5px solid #d69b35;
-            }
-
-            #modal-relatorio-estoque .relatorio-selo {
-                display: inline-block;
-                color: #f4c66e;
-                border: 1px solid #92713a;
-                background: rgba(214,155,53,.12);
-                padding: 8px 13px;
-                border-radius: 30px;
-                font-size: 10px;
-                font-weight: bold;
-                letter-spacing: 2px;
-            }
-
-            #modal-relatorio-estoque .modal-relatorio-topo h2 {
-                font-size: 28px;
-                margin: 15px 0 9px;
-                color: white;
-            }
-
-            #modal-relatorio-estoque .relatorio-meta {
-                display: flex;
-                flex-wrap: wrap;
-                gap: 9px;
-                color: #cbd5e1;
-                font-size: 12px;
-            }
-
-            #modal-relatorio-estoque .relatorio-aviso-limite {
-                margin: 0 0 14px;
-                padding: 10px 14px;
-                border-radius: 8px;
-                background: #fffbeb;
-                border: 1px solid #f59e0b;
-                color: #92400e;
-                font-size: 12px;
-                font-weight: 600;
-            }
-
-            #modal-relatorio-estoque .relatorio-acoes-topo {
-                display: flex;
-                gap: 10px;
-                flex-wrap: wrap;
-            }
-
-            #modal-relatorio-estoque .relatorio-acoes-topo button {
-                border: none;
-                border-radius: 8px;
-                padding: 12px 17px;
-                cursor: pointer;
-                font-weight: bold;
-            }
-
-            #modal-relatorio-estoque .btn-relatorio-imprimir {
-                background: #d69b35;
-                color: #202b3a;
-            }
-
-            #modal-relatorio-estoque .btn-relatorio-fechar {
-                background: #39485c;
-                color: white;
-            }
-
-            #modal-relatorio-estoque .relatorio-conteudo {
-                padding: 28px;
-            }
-
-            #modal-relatorio-estoque .relatorio-secao-titulo {
-                margin: 28px 0 15px;
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-                gap: 12px;
-            }
-
-            #modal-relatorio-estoque .relatorio-secao-titulo h3 {
-                margin: 0;
-                font-size: 17px;
-                color: #253449;
-            }
-
-            #modal-relatorio-estoque .relatorio-secao-titulo small {
-                color: #718096;
-            }
-
-            #modal-relatorio-estoque .relatorio-resumo-grid {
-                display: grid;
-                grid-template-columns: repeat(5, minmax(0, 1fr));
-                gap: 14px;
-            }
-
-            #modal-relatorio-estoque .relatorio-kpi {
-                background: white;
-                padding: 20px;
-                border-radius: 12px;
-                border: 1px solid #e4e9f0;
-                border-top: 4px solid #64748b;
-                box-shadow: 0 4px 12px rgba(30,41,59,.04);
-                min-width: 0;
-            }
-
-            #modal-relatorio-estoque .relatorio-kpi span {
-                display: block;
-                font-size: 10px;
-                font-weight: bold;
-                color: #718096;
-                text-transform: uppercase;
-                letter-spacing: .5px;
-            }
-
-            #modal-relatorio-estoque .relatorio-kpi strong {
-                display: block;
-                font-size: 30px;
-                margin: 12px 0 6px;
-                color: #263449;
-                overflow-wrap: anywhere;
-            }
-
-            #modal-relatorio-estoque .relatorio-kpi small {
-                font-size: 11px;
-                color: #8995a5;
-            }
-
-            #modal-relatorio-estoque .destaque-ok { border-top-color: #16a36a; }
-            #modal-relatorio-estoque .destaque-alerta { border-top-color: #e99a27; }
-            #modal-relatorio-estoque .destaque-aviso { border-top-color: #dc4444; }
-            #modal-relatorio-estoque .destaque-azul { border-top-color: #3985d6; }
-
-            #modal-relatorio-estoque .relatorio-bloco {
-                background: white;
-                border: 1px solid #e4e9f0;
-                border-radius: 13px;
-                padding: 22px;
-                margin-top: 20px;
-                box-shadow: 0 4px 12px rgba(30,41,59,.035);
-            }
-
-            #modal-relatorio-estoque .bloco-cabecalho {
-                display: flex;
-                justify-content: space-between;
-                align-items: center;
-                gap: 12px;
-                border-bottom: 1px solid #e8edf3;
-                padding-bottom: 15px;
-                margin-bottom: 17px;
-            }
-
-            #modal-relatorio-estoque .bloco-cabecalho h3 {
-                margin: 0;
-                font-size: 16px;
-                color: #27364a;
-            }
-
-            #modal-relatorio-estoque .bloco-cabecalho small {
-                color: #778397;
-            }
-
-            #modal-relatorio-estoque .bloco-reposicao-alerta { border-left: 4px solid #e99a27; }
-            #modal-relatorio-estoque .bloco-vencidos-alerta { border-left: 4px solid #dc4444; }
-
-            #modal-relatorio-estoque .reposicao-grid,
-            #modal-relatorio-estoque .vencidos-grid {
-                display: grid;
-                grid-template-columns: repeat(2, minmax(0, 1fr));
-                gap: 13px;
-            }
-
-            #modal-relatorio-estoque .reposicao-card {
-                padding: 17px;
-                background: #fff9f0;
-                border: 1px solid #f4dfbd;
-                border-radius: 10px;
-                break-inside: avoid;
-            }
-
-            #modal-relatorio-estoque .reposicao-card.zerado {
-                background: #fff4ef;
-                border-color: #f1c9b7;
-            }
-
-            #modal-relatorio-estoque .reposicao-topo,
-            #modal-relatorio-estoque .vencido-topo {
-                display: flex;
-                justify-content: space-between;
-                align-items: flex-start;
-                gap: 12px;
-            }
-
-            #modal-relatorio-estoque .reposicao-topo strong,
-            #modal-relatorio-estoque .vencido-topo strong {
-                font-size: 13px;
-                color: #29364a;
-                overflow-wrap: anywhere;
-            }
-
-            #modal-relatorio-estoque .reposicao-tag {
-                white-space: nowrap;
-                background: #ffedbd;
-                color: #885312;
-                border-radius: 20px;
-                padding: 6px 9px;
-                font-size: 10px;
-                font-weight: bold;
-            }
-
-            #modal-relatorio-estoque .reposicao-subinfo {
-                display: flex;
-                flex-wrap: wrap;
-                gap: 12px;
-                margin: 15px 0;
-                color: #758196;
-                font-size: 11px;
-            }
-
-            #modal-relatorio-estoque .reposicao-metricas {
-                display: flex;
-                flex-wrap: wrap;
-                gap: 16px;
-                padding-top: 12px;
-                border-top: 1px solid #eadfcf;
-                font-size: 11px;
-                color: #667085;
-            }
-
-            #modal-relatorio-estoque .reposicao-metricas strong { color: #29364a; }
-
-            #modal-relatorio-estoque .vencido-card {
-                background: #fff6f6;
-                border: 1px solid #f2d2d2;
-                border-radius: 10px;
-                padding: 17px;
-                break-inside: avoid;
-            }
-
-            #modal-relatorio-estoque .vencido-id {
-                display: block;
-                font-size: 10px;
-                color: #9b4b4b;
-                margin-bottom: 7px;
-                overflow-wrap: anywhere;
-            }
-
-            #modal-relatorio-estoque .vencido-badge {
-                background: #fee2e2;
-                color: #b42323;
-                padding: 6px 9px;
-                border-radius: 20px;
-                font-size: 10px;
-                font-weight: bold;
-            }
-
-            #modal-relatorio-estoque .vencido-data-destaque {
-                margin-top: 15px;
-                background: #feecec;
-                border: 1px solid #f4d1d1;
-                border-radius: 8px;
-                padding: 12px;
-                font-size: 12px;
-                color: #923e3e;
-            }
-
-            #modal-relatorio-estoque .vencido-data-destaque strong { margin-left: 5px; }
-
-            #modal-relatorio-estoque .vencido-rodape-info {
-                display: flex;
-                flex-wrap: wrap;
-                justify-content: space-between;
-                gap: 10px;
-                margin-top: 13px;
-                color: #788397;
-                font-size: 11px;
-            }
-
-            #modal-relatorio-estoque .categoria-grid {
-                display: grid;
-                grid-template-columns: repeat(3, minmax(0, 1fr));
-                gap: 12px;
-            }
-
-            #modal-relatorio-estoque .categoria-card {
-                padding: 15px;
-                background: #f8fafc;
-                border: 1px solid #e6ebf1;
-                border-radius: 10px;
-                break-inside: avoid;
-            }
-
-            #modal-relatorio-estoque .categoria-card strong {
-                display: block;
-                font-size: 13px;
-                color: #344256;
-                overflow-wrap: anywhere;
-            }
-
-            #modal-relatorio-estoque .categoria-card small {
-                display: block;
-                color: #8490a1;
-                margin-top: 6px;
-                font-size: 11px;
-            }
-
-            #modal-relatorio-estoque .categoria-barra {
-                height: 7px;
-                background: #e5eaf1;
-                border-radius: 10px;
-                margin-top: 12px;
-                overflow: hidden;
-            }
-
-            #modal-relatorio-estoque .categoria-barra span {
-                display: block;
-                height: 100%;
-                background: #3985d6;
-                border-radius: inherit;
-            }
-
-            #modal-relatorio-estoque .relatorio-filtros-inline {
-                display: flex;
-                gap: 10px;
-                flex-wrap: wrap;
-            }
-
-            #modal-relatorio-estoque .relatorio-filtros-inline input,
-            #modal-relatorio-estoque .relatorio-filtros-inline select {
-                padding: 10px 12px;
-                border: 1px solid #dce3ec;
-                border-radius: 7px;
-                background: white;
-                color: #344256;
-                font-size: 12px;
-                min-width: 180px;
-            }
-
-            #modal-relatorio-estoque .relatorio-tabela-wrap {
-                width: 100%;
-                overflow-x: auto;
-            }
-
-            #modal-relatorio-estoque .relatorio-tabela {
-                width: 100%;
-                border-collapse: collapse;
-                font-size: 11px;
-                min-width: 920px;
-            }
-
-            #modal-relatorio-estoque .relatorio-tabela th {
-                background: #263449;
-                color: white;
-                padding: 13px 10px;
-                text-align: left;
-                white-space: nowrap;
-            }
-
-            #modal-relatorio-estoque .relatorio-tabela td {
-                padding: 12px 10px;
-                border-bottom: 1px solid #edf0f4;
-                color: #566477;
-                vertical-align: middle;
-            }
-
-            #modal-relatorio-estoque .relatorio-tabela tbody tr:nth-child(even) { background: #f8fafc; }
-            #modal-relatorio-estoque .relatorio-tabela tbody tr:hover { background: #edf4fc; }
-            #modal-relatorio-estoque .relatorio-tabela td strong { color: #29364a; }
-
-            #modal-relatorio-estoque .badge {
-                display: inline-block;
-                padding: 6px 9px;
-                border-radius: 20px;
-                font-size: 10px;
-                font-weight: bold;
-                white-space: nowrap;
-            }
-
-            #modal-relatorio-estoque .badge.baixo { background: #fff0d5; color: #a45d0b; }
-            #modal-relatorio-estoque .badge.normal { background: #dcfce9; color: #167747; }
-            #modal-relatorio-estoque .badge-validade-vencida { color: #b42323; font-weight: bold; }
-            #modal-relatorio-estoque .linha-vencida { background: #fff3f3 !important; }
-
-            #modal-relatorio-estoque .relatorio-vazio,
-            #modal-relatorio-estoque .reposicao-msg-ok {
-                padding: 22px;
-                text-align: center;
-                color: #718096;
-                font-size: 13px;
-            }
-
-            #modal-relatorio-estoque .relatorio-rodape {
-                padding: 22px;
-                text-align: center;
-                color: #8a96a6;
-                font-size: 10px;
-                border-top: 1px solid #e4e9f0;
-            }
-
-            @media(max-width: 900px) {
-                #modal-relatorio-estoque .relatorio-resumo-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-                #modal-relatorio-estoque .categoria-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-            }
-
-            @media(max-width: 600px) {
-                #modal-relatorio-estoque { padding: 8px; }
-                #modal-relatorio-estoque .modal-relatorio-topo { padding: 20px; flex-direction: column; align-items: flex-start; }
-                #modal-relatorio-estoque .modal-relatorio-topo h2 { font-size: 23px; }
-                #modal-relatorio-estoque .relatorio-conteudo { padding: 14px; }
-                #modal-relatorio-estoque .relatorio-resumo-grid,
-                #modal-relatorio-estoque .reposicao-grid,
-                #modal-relatorio-estoque .vencidos-grid,
-                #modal-relatorio-estoque .categoria-grid { grid-template-columns: 1fr; }
-                #modal-relatorio-estoque .bloco-cabecalho { align-items: flex-start; flex-direction: column; }
-                #modal-relatorio-estoque .relatorio-filtros-inline { width: 100%; flex-direction: column; }
-                #modal-relatorio-estoque .relatorio-filtros-inline input,
-                #modal-relatorio-estoque .relatorio-filtros-inline select { width: 100%; }
-            }
-
-            @media print {
-                @page { size: A4 landscape; margin: 10mm; }
-                body * { visibility: hidden !important; }
-                #modal-relatorio-estoque, #modal-relatorio-estoque * { visibility: visible !important; }
-                #modal-relatorio-estoque { position: absolute !important; display: block !important; inset: 0 !important; padding: 0 !important; overflow: visible !important; background: white !important; backdrop-filter: none !important; }
-                #modal-relatorio-estoque .modal-relatorio-caixa { width: 100% !important; max-width: none !important; box-shadow: none !important; border-radius: 0 !important; overflow: visible !important; background: white !important; }
-                #modal-relatorio-estoque .modal-relatorio-topo { padding: 18px 22px !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-                #modal-relatorio-estoque .relatorio-acoes-topo { display: none !important; }
-                #modal-relatorio-estoque .relatorio-conteudo { padding: 15px 0 !important; }
-                #modal-relatorio-estoque .relatorio-bloco,
-                #modal-relatorio-estoque .relatorio-kpi,
-                #modal-relatorio-estoque .reposicao-card,
-                #modal-relatorio-estoque .vencido-card,
-                #modal-relatorio-estoque .categoria-card { break-inside: avoid; box-shadow: none !important; }
-                #modal-relatorio-estoque .relatorio-tabela-wrap { overflow: visible !important; }
-                #modal-relatorio-estoque .relatorio-tabela { min-width: 0 !important; font-size: 9px !important; }
-                #modal-relatorio-estoque .relatorio-tabela th { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-                #modal-relatorio-estoque .relatorio-tabela td,
-                #modal-relatorio-estoque .relatorio-tabela th { padding: 7px 5px !important; }
-                #modal-relatorio-estoque .relatorio-bloco { margin-top: 12px !important; padding: 15px !important; }
-                #modal-relatorio-estoque .relatorio-rodape { padding: 12px; }
-            }
-        `;
-
-        document.head.appendChild(style);
+    function escaparCsv(valor) {
+        const texto = String(valor ?? '').replace(/"/g, '""');
+        return `"${texto}"`;
     }
+
+
+
+    function gerarXmlPlanilhaExcel(abaNome, cabecalho, linhasDados, resumoMeta) {
+        const nomeAbaLimpo = String(abaNome || 'Estoque')
+            .replace(/[\\/?*[\]:]/g, ' ')
+            .slice(0, 31);
+
+        const totalCols = cabecalho.length;
+        const dados = Array.isArray(linhasDados) ? linhasDados : [];
+        const meta = Array.isArray(resumoMeta) ? resumoMeta : [];
+
+        const escapar = (valor) => escaparHtml(String(valor ?? ''));
+
+        const normalizar = (valor) => String(valor ?? '')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+            .trim();
+
+        const indice = (termos) => cabecalho.findIndex((col) =>
+            termos.some((termo) => normalizar(col).includes(termo))
+        );
+
+        const idxProduto = indice(['produto']);
+        const idxCategoria = indice(['categoria']);
+        const idxLocal = indice(['local']);
+        const idxSaldo = indice(['saldo atual', 'quantidade', 'saldo']);
+        const idxStatus = indice(['status', 'situacao', 'classificacao']);
+        const idxValidade = indice(['validade', 'vencimento']);
+        const idxComprar = indice(['comprar', 'reposicao']);
+
+        const numero = (valor) => {
+            const n = Number(valor);
+            return Number.isFinite(n) ? n : 0;
+        };
+
+        const totalUnidades = dados.reduce(
+            (soma, linha) => soma + numero(linha[idxSaldo]),
+            0
+        );
+
+        const totalProdutos = dados.length;
+
+        const quantidadeStatus = (expressao) => dados.filter((linha) =>
+            expressao.test(String(linha[idxStatus] ?? ''))
+        ).length;
+
+        const totalComprar = idxComprar >= 0
+            ? dados.filter((linha) => numero(linha[idxComprar]) > 0).length
+            : quantidadeStatus(/comprar|reposicao|repor/i);
+
+        const totalBaixo = quantidadeStatus(/baixo/i);
+
+        const totalNormais = quantidadeStatus(/normal|regular/i);
+
+        const totalZerados = idxSaldo >= 0
+            ? dados.filter((linha) => numero(linha[idxSaldo]) <= 0).length
+            : 0;
+
+        const totalVencidos = idxValidade >= 0
+            ? dados.filter((linha) => /vencid[oa]/i.test(String(linha[idxValidade] ?? ''))).length
+            : 0;
+
+        // =====================================================
+        // AGRUPAMENTOS GERENCIAIS
+        // =====================================================
+
+        function agrupar(coluna, usarSaldo = false) {
+            if (coluna < 0) return [];
+
+            const mapa = new Map();
+
+            dados.forEach((linha) => {
+                const nome = String(linha[coluna] || 'Não informado').trim();
+                const chave = nome || 'Não informado';
+
+                const atual = mapa.get(chave) || {
+                    nome: chave,
+                    itens: 0,
+                    unidades: 0
+                };
+
+                atual.itens++;
+                if (usarSaldo) {
+                    atual.unidades += numero(linha[idxSaldo]);
+                }
+
+                mapa.set(chave, atual);
+            });
+
+            return [...mapa.values()].sort((a, b) =>
+                (usarSaldo ? b.unidades - a.unidades : b.itens - a.itens)
+            );
+        }
+
+        const categorias = agrupar(idxCategoria, true).slice(0, 10);
+        const locais = agrupar(idxLocal, true).slice(0, 10);
+
+        const maiorCategoria = Math.max(
+            1,
+            ...categorias.map((item) => item.unidades)
+        );
+
+        const maiorLocal = Math.max(
+            1,
+            ...locais.map((item) => item.unidades)
+        );
+
+        function barra(valor, maximo) {
+            const tamanho = Math.max(
+                0,
+                Math.min(20, Math.round((valor / maximo) * 20))
+            );
+
+            return '█'.repeat(tamanho) + '░'.repeat(20 - tamanho);
+        }
+
+        // =====================================================
+        // ESTILOS
+        // =====================================================
+
+        const estilos = `
+    <Styles>
+
+        <Style ss:ID="Default" ss:Name="Normal">
+            <Alignment ss:Vertical="Center" ss:WrapText="1"/>
+            <Font ss:FontName="Aptos" ss:Size="10" ss:Color="#243447"/>
+        </Style>
+
+        <Style ss:ID="Titulo">
+            <Alignment ss:Vertical="Center" ss:Indent="1"/>
+            <Font ss:FontName="Aptos Display" ss:Size="22"
+                ss:Bold="1" ss:Color="#FFFFFF"/>
+            <Interior ss:Color="#102A43" ss:Pattern="Solid"/>
+        </Style>
+
+        <Style ss:ID="Subtitulo">
+            <Alignment ss:Vertical="Center" ss:Indent="1"/>
+            <Font ss:FontName="Aptos" ss:Size="10"
+                ss:Color="#DCEAF2"/>
+            <Interior ss:Color="#183F5A" ss:Pattern="Solid"/>
+        </Style>
+
+        <Style ss:ID="Secao">
+            <Alignment ss:Vertical="Center" ss:Indent="1"/>
+            <Font ss:FontName="Aptos" ss:Size="11"
+                ss:Bold="1" ss:Color="#FFFFFF"/>
+            <Interior ss:Color="#176B72" ss:Pattern="Solid"/>
+        </Style>
+
+        <Style ss:ID="CardLabel">
+            <Alignment ss:Horizontal="Center" ss:Vertical="Center"/>
+            <Font ss:FontName="Aptos" ss:Size="9"
+                ss:Bold="1" ss:Color="#526579"/>
+            <Interior ss:Color="#EAF0F5" ss:Pattern="Solid"/>
+            <Borders>
+                <Border ss:Position="Bottom" ss:LineStyle="Continuous"
+                    ss:Weight="1" ss:Color="#D6E1E9"/>
+            </Borders>
+        </Style>
+
+        <Style ss:ID="CardValue">
+            <Alignment ss:Horizontal="Center" ss:Vertical="Center"/>
+            <Font ss:FontName="Aptos Display" ss:Size="22"
+                ss:Bold="1" ss:Color="#102A43"/>
+            <Interior ss:Color="#FFFFFF" ss:Pattern="Solid"/>
+            <Borders>
+                <Border ss:Position="Bottom" ss:LineStyle="Continuous"
+                    ss:Weight="3" ss:Color="#D6A84B"/>
+                <Border ss:Position="Left" ss:LineStyle="Continuous"
+                    ss:Weight="1" ss:Color="#E2E8F0"/>
+                <Border ss:Position="Right" ss:LineStyle="Continuous"
+                    ss:Weight="1" ss:Color="#E2E8F0"/>
+            </Borders>
+        </Style>
+
+        <Style ss:ID="CardBlue">
+            <Alignment ss:Horizontal="Center" ss:Vertical="Center"/>
+            <Font ss:FontName="Aptos Display" ss:Size="22"
+                ss:Bold="1" ss:Color="#1769AA"/>
+            <Interior ss:Color="#EFF6FF" ss:Pattern="Solid"/>
+        </Style>
+
+        <Style ss:ID="CardGreen">
+            <Alignment ss:Horizontal="Center" ss:Vertical="Center"/>
+            <Font ss:FontName="Aptos Display" ss:Size="22"
+                ss:Bold="1" ss:Color="#047857"/>
+            <Interior ss:Color="#ECFDF5" ss:Pattern="Solid"/>
+        </Style>
+
+        <Style ss:ID="CardOrange">
+            <Alignment ss:Horizontal="Center" ss:Vertical="Center"/>
+            <Font ss:FontName="Aptos Display" ss:Size="22"
+                ss:Bold="1" ss:Color="#B45309"/>
+            <Interior ss:Color="#FFFBEB" ss:Pattern="Solid"/>
+        </Style>
+
+        <Style ss:ID="CardRed">
+            <Alignment ss:Horizontal="Center" ss:Vertical="Center"/>
+            <Font ss:FontName="Aptos Display" ss:Size="22"
+                ss:Bold="1" ss:Color="#B91C1C"/>
+            <Interior ss:Color="#FEF2F2" ss:Pattern="Solid"/>
+        </Style>
+
+        <Style ss:ID="TabelaTitulo">
+            <Alignment ss:Vertical="Center" ss:Indent="1"/>
+            <Font ss:FontName="Aptos" ss:Size="10"
+                ss:Bold="1" ss:Color="#FFFFFF"/>
+            <Interior ss:Color="#123B55" ss:Pattern="Solid"/>
+        </Style>
+
+        <Style ss:ID="TabelaCabecalho">
+            <Alignment ss:Horizontal="Center" ss:Vertical="Center"
+                ss:WrapText="1"/>
+            <Font ss:FontName="Aptos" ss:Size="10"
+                ss:Bold="1" ss:Color="#FFFFFF"/>
+            <Interior ss:Color="#123B55" ss:Pattern="Solid"/>
+            <Borders>
+                <Border ss:Position="Bottom" ss:LineStyle="Continuous"
+                    ss:Weight="3" ss:Color="#D6A84B"/>
+                <Border ss:Position="Right" ss:LineStyle="Continuous"
+                    ss:Weight="1" ss:Color="#315B72"/>
+            </Borders>
+        </Style>
+
+        <Style ss:ID="TabelaNormal">
+            <Alignment ss:Vertical="Center" ss:WrapText="1"/>
+            <Font ss:FontName="Aptos" ss:Size="10" ss:Color="#263445"/>
+            <Interior ss:Color="#FFFFFF" ss:Pattern="Solid"/>
+            <Borders>
+                <Border ss:Position="Bottom" ss:LineStyle="Continuous"
+                    ss:Weight="1" ss:Color="#E4EBF0"/>
+            </Borders>
+        </Style>
+
+        <Style ss:ID="TabelaZebra">
+            <Alignment ss:Vertical="Center" ss:WrapText="1"/>
+            <Font ss:FontName="Aptos" ss:Size="10" ss:Color="#263445"/>
+            <Interior ss:Color="#F1F6F9" ss:Pattern="Solid"/>
+            <Borders>
+                <Border ss:Position="Bottom" ss:LineStyle="Continuous"
+                    ss:Weight="1" ss:Color="#E0E8EE"/>
+            </Borders>
+        </Style>
+
+        <Style ss:ID="TabelaNumero">
+            <Alignment ss:Horizontal="Right" ss:Vertical="Center"/>
+            <NumberFormat ss:Format="#,##0.##"/>
+            <Font ss:FontName="Aptos" ss:Size="10" ss:Color="#123B55"/>
+        </Style>
+
+        <Style ss:ID="TabelaPercentual">
+            <Alignment ss:Horizontal="Right" ss:Vertical="Center"/>
+            <NumberFormat ss:Format="0.0"/>
+            <Font ss:FontName="Aptos" ss:Size="10" ss:Color="#123B55"/>
+        </Style>
+
+        <Style ss:ID="MetaLabel">
+            <Alignment ss:Vertical="Center"/>
+            <Font ss:FontName="Aptos" ss:Size="9"
+                ss:Bold="1" ss:Color="#526579"/>
+            <Interior ss:Color="#EAF0F5" ss:Pattern="Solid"/>
+        </Style>
+
+        <Style ss:ID="MetaVal">
+            <Alignment ss:Vertical="Center"/>
+            <Font ss:FontName="Aptos" ss:Size="10"
+                ss:Bold="1" ss:Color="#102A43"/>
+            <Interior ss:Color="#F5F8FA" ss:Pattern="Solid"/>
+        </Style>
+
+        <Style ss:ID="Barra">
+            <Alignment ss:Vertical="Center"/>
+            <Font ss:FontName="Consolas" ss:Size="10"
+                ss:Bold="1" ss:Color="#168078"/>
+        </Style>
+
+        <Style ss:ID="Comprar">
+            <Alignment ss:Horizontal="Center" ss:Vertical="Center"/>
+            <Font ss:FontName="Aptos" ss:Size="10"
+                ss:Bold="1" ss:Color="#991B1B"/>
+            <Interior ss:Color="#FEE2E2" ss:Pattern="Solid"/>
+        </Style>
+
+        <Style ss:ID="Baixo">
+            <Alignment ss:Horizontal="Center" ss:Vertical="Center"/>
+            <Font ss:FontName="Aptos" ss:Size="10"
+                ss:Bold="1" ss:Color="#92400E"/>
+            <Interior ss:Color="#FEF3C7" ss:Pattern="Solid"/>
+        </Style>
+
+        <Style ss:ID="Normal">
+            <Alignment ss:Horizontal="Center" ss:Vertical="Center"/>
+            <Font ss:FontName="Aptos" ss:Size="10"
+                ss:Bold="1" ss:Color="#065F46"/>
+            <Interior ss:Color="#D1FAE5" ss:Pattern="Solid"/>
+        </Style>
+
+        <Style ss:ID="Vencido">
+            <Alignment ss:Horizontal="Center" ss:Vertical="Center"/>
+            <Font ss:FontName="Aptos" ss:Size="10"
+                ss:Bold="1" ss:Color="#991B1B"/>
+            <Interior ss:Color="#FECACA" ss:Pattern="Solid"/>
+        </Style>
+
+    </Styles>`;
+
+        // =====================================================
+        // CONSTRUTOR DE CÉLULAS
+        // =====================================================
+
+        function celula(texto, estilo, merge = 0) {
+            const mesclagem = merge > 0
+                ? ` ss:MergeAcross="${merge}"`
+                : '';
+
+            return `<Cell ss:StyleID="${estilo}"${mesclagem}>
+            <Data ss:Type="String">${escapar(texto)}</Data>
+        </Cell>`;
+        }
+
+        function linha(celulas, altura = 25) {
+            return `<Row ss:Height="${altura}">${celulas}</Row>`;
+        }
+
+        function linhaVazia() {
+            return '<Row ss:Height="10"/>';
+        }
+
+        // =====================================================
+        // DASHBOARD: CARTÕES DE INDICADORES
+        // =====================================================
+
+        const indicadores = [
+            { label: 'PRODUTOS CADASTRADOS', valor: totalProdutos, estilo: 'CardValue' },
+            { label: 'UNIDADES EM ESTOQUE', valor: totalUnidades.toLocaleString('pt-BR'), estilo: 'CardBlue' },
+            { label: 'ESTOQUE NORMAL', valor: totalNormais, estilo: 'CardGreen' },
+            { label: 'REPOSIÇÃO / COMPRA', valor: totalComprar, estilo: 'CardOrange' },
+            { label: 'ITENS ZERADOS', valor: totalZerados, estilo: 'CardRed' },
+            { label: 'ESTOQUE BAIXO', valor: totalBaixo, estilo: 'CardOrange' },
+            { label: 'PRODUTOS VENCIDOS', valor: totalVencidos, estilo: 'CardRed' },
+            {
+                label: 'PERCENTUAL NORMAL',
+                valor: totalProdutos
+                    ? `${((totalNormais / totalProdutos) * 100).toFixed(1).replace('.', ',')}%`
+                    : '0%',
+                estilo: 'CardGreen'
+            }
+        ];
+
+        const linhasIndicadores = [];
+
+        for (let i = 0; i < indicadores.length; i += 4) {
+            const grupo = indicadores.slice(i, i + 4);
+
+            const rotulos = grupo.map((item) =>
+                celula(item.label, 'CardLabel', 1)
+            ).join('');
+
+            const valores = grupo.map((item) =>
+                celula(item.valor, item.estilo, 1)
+            ).join('');
+
+            linhasIndicadores.push(linha(rotulos, 27));
+            linhasIndicadores.push(linha(valores, 48));
+        }
+
+        // =====================================================
+        // RESUMO POR CATEGORIA
+        // =====================================================
+
+        const linhasCategorias = categorias.length
+            ? categorias.map((item) => linha(
+                celula(item.nome, 'TabelaNormal') +
+                celula(item.itens, 'TabelaNormal') +
+                celula(item.unidades, 'TabelaNormal') +
+                celula(barra(item.unidades, maiorCategoria), 'Barra') +
+                celula(
+                    `${((item.unidades / (totalUnidades || 1)) * 100).toFixed(1).replace('.', ',')}%`,
+                    'TabelaNormal'
+                ),
+                25
+            )).join('')
+            : linha(celula('Nenhuma categoria disponível.', 'TabelaNormal', 4));
+
+        // =====================================================
+        // RESUMO POR LOCAL
+        // =====================================================
+
+        const linhasLocais = locais.length
+            ? locais.map((item) => linha(
+                celula(item.nome, 'TabelaNormal') +
+                celula(item.itens, 'TabelaNormal') +
+                celula(item.unidades, 'TabelaNormal') +
+                celula(barra(item.unidades, maiorLocal), 'Barra'),
+                25
+            )).join('')
+            : linha(celula('Nenhum local disponível.', 'TabelaNormal', 3));
+
+        // =====================================================
+        // METADADOS DA EXPORTAÇÃO
+        // =====================================================
+
+        const linhasMeta = meta.map((item) =>
+            linha(
+                celula(item[0], 'MetaLabel') +
+                celula(item[1], 'MetaVal', 2),
+                23
+            )
+        ).join('');
+
+        const dashboard = `
+    <Worksheet ss:Name="Dashboard">
+
+        <Table ss:ExpandedColumnCount="8" x:FullColumns="1" x:FullRows="1">
+
+            <Column ss:Width="150"/>
+            <Column ss:Width="95"/>
+            <Column ss:Width="145"/>
+            <Column ss:Width="95"/>
+            <Column ss:Width="150"/>
+            <Column ss:Width="95"/>
+            <Column ss:Width="145"/>
+            <Column ss:Width="95"/>
+
+            ${linha(
+            celula('MACHSoft | PAINEL EXECUTIVO DE ESTOQUE', 'Titulo', 7),
+            45
+        )}
+
+            ${linha(
+            celula('GESTÃO INTELIGENTE DE MATERIAIS • RELATÓRIO GERENCIAL', 'Subtitulo', 7),
+            26
+        )}
+
+            ${linha(
+            celula('INDICADORES PRINCIPAIS', 'Secao', 7),
+            29
+        )}
+
+            ${linhasIndicadores.join('')}
+
+            ${linhaVazia()}
+
+            ${linha(
+            celula('ANÁLISE DE ESTOQUE POR CATEGORIA', 'Secao', 7),
+            29
+        )}
+
+            ${linha(
+            celula('CATEGORIA', 'TabelaCabecalho') +
+            celula('ITENS', 'TabelaCabecalho') +
+            celula('UNIDADES', 'TabelaCabecalho') +
+            celula('DISTRIBUIÇÃO', 'TabelaCabecalho', 1) +
+            celula('% DO TOTAL', 'TabelaCabecalho', 2),
+            28
+        )}
+
+            ${linhasCategorias}
+
+            ${linhaVazia()}
+
+            ${linha(
+            celula('DISTRIBUIÇÃO POR LOCAL DE ARMAZENAMENTO', 'Secao', 7),
+            29
+        )}
+
+            ${linha(
+            celula('LOCAL', 'TabelaCabecalho') +
+            celula('ITENS', 'TabelaCabecalho') +
+            celula('UNIDADES', 'TabelaCabecalho') +
+            celula('DISTRIBUIÇÃO', 'TabelaCabecalho', 4),
+            28
+        )}
+
+            ${linhasLocais}
+
+            ${linhaVazia()}
+
+            ${linha(
+            celula('INFORMAÇÕES DA EXPORTAÇÃO', 'Secao', 7),
+            29
+        )}
+
+            ${linhasMeta}
+
+            ${linhaVazia()}
+
+            ${linha(
+            celula('MACHSoft • Controle e Gestão de Estoque', 'Subtitulo', 7),
+            26
+        )}
+
+        </Table>
+
+        <WorksheetOptions xmlns="urn:schemas-microsoft-com:office:excel">
+            <PageSetup>
+                <Layout x:Orientation="Landscape"/>
+                <PageMargins x:Bottom="0.4" x:Left="0.3"
+                    x:Right="0.3" x:Top="0.4"/>
+            </PageSetup>
+            <Print>
+                <FitWidth>1</FitWidth>
+                <FitHeight>1</FitHeight>
+            </Print>
+            <Selected/>
+            <Panes>
+                <Pane>
+                    <Number>3</Number>
+                    <ActiveRow>0</ActiveRow>
+                    <ActiveCol>0</ActiveCol>
+                </Pane>
+            </Panes>
+        </WorksheetOptions>
+
+    </Worksheet>`;
+
+        // =====================================================
+        // ABA ESTOQUE: TABELA COMPLETA
+        // =====================================================
+
+        const larguras = cabecalho.map((col, i) => {
+            const nome = normalizar(col);
+
+            if (nome === 'id') return 155;
+            if (nome.includes('produto')) return 270;
+            if (nome.includes('patrimonio')) return 120;
+            if (nome.includes('codigo')) return 145;
+            if (nome.includes('lote')) return 210;
+            if (nome.includes('categoria')) return 135;
+            if (nome.includes('local')) return 155;
+            if (nome.includes('validade')) return 145;
+            if (nome.includes('status')) return 125;
+            if (nome.includes('unidade')) return 90;
+            if (nome.includes('saldo')) return 105;
+            if (nome.includes('%')) return 105;
+            if (nome.includes('cobertura')) return 115;
+            if (nome.includes('empenho') || nome.includes('sei')) return 120;
+
+            return [
+                70, 220, 110, 110, 110, 120, 170, 120, 120,
+                95, 75, 90, 80, 95, 110, 85, 130
+            ][i] || 125;
+        });
+
+        const colunasEstoque = larguras.map((largura) =>
+            `<Column ss:AutoFitWidth="0" ss:Width="${largura}"/>`
+        ).join('');
+
+        const cabecalhoEstoque = cabecalho.map((col) =>
+            celula(col, 'TabelaCabecalho')
+        ).join('');
+
+        const linhasEstoque = dados.map((linhaDados, idx) => {
+            const estilo = idx % 2 === 0 ? 'TabelaNormal' : 'TabelaZebra';
+
+            const cells = linhaDados.map((valor, i) => {
+                const nome = normalizar(cabecalho[i]);
+
+                if (typeof valor === 'number' && Number.isFinite(valor)) {
+                    const percentual =
+                        nome.includes('%') ||
+                        nome.includes('cobertura') ||
+                        nome.includes('percentual');
+
+                    return `<Cell ss:StyleID="${percentual ? 'TabelaPercentual' : 'TabelaNumero'}">
+                    <Data ss:Type="Number">${valor}</Data>
+                </Cell>`;
+                }
+
+                const texto = String(valor ?? '');
+                let estiloCelula = estilo;
+
+                if (
+                    (nome.includes('status') || nome.includes('situacao')) &&
+                    /comprar|reposicao|repor/i.test(texto)
+                ) {
+                    estiloCelula = 'Comprar';
+                } else if (
+                    (nome.includes('status') || nome.includes('situacao')) &&
+                    /baixo/i.test(texto)
+                ) {
+                    estiloCelula = 'Baixo';
+                } else if (
+                    (nome.includes('status') || nome.includes('situacao')) &&
+                    /normal|regular/i.test(texto)
+                ) {
+                    estiloCelula = 'Normal';
+                } else if (
+                    nome.includes('validade') &&
+                    /vencid[oa]/i.test(texto)
+                ) {
+                    estiloCelula = 'Vencido';
+                }
+
+                return celula(texto, estiloCelula);
+            }).join('');
+
+            return linha(cells, 27);
+        }).join('');
+
+        const linhaCabecalhoEstoque = 4;
+
+        const estoque = `
+    <Worksheet ss:Name="${escapar(nomeAbaLimpo)}">
+
+        <Table
+            ss:ExpandedColumnCount="${totalCols}"
+            ss:ExpandedRowCount="${dados.length + linhaCabecalhoEstoque}"
+            x:FullColumns="1"
+            x:FullRows="1">
+
+            ${colunasEstoque}
+
+            ${linha(
+            celula('MACHSoft | RELATÓRIO DETALHADO DE ESTOQUE', 'Titulo', totalCols - 1),
+            42
+        )}
+
+            ${linha(
+            celula('Base consolidada de produtos e materiais', 'Subtitulo', totalCols - 1),
+            25
+        )}
+
+            ${linha(
+            celula('DADOS DETALHADOS • FILTROS DISPONÍVEIS NO CABEÇALHO', 'Secao', totalCols - 1),
+            27
+        )}
+
+            ${linha(cabecalhoEstoque, 36)}
+
+            ${linhasEstoque}
+
+        </Table>
+
+        <AutoFilter
+            x:Range="R4C1:R${dados.length + 4}C${totalCols}"
+            xmlns="urn:schemas-microsoft-com:office:excel"/>
+
+        <WorksheetOptions xmlns="urn:schemas-microsoft-com:office:excel">
+
+            <PageSetup>
+                <Layout x:Orientation="Landscape"/>
+                <PageMargins x:Bottom="0.4" x:Left="0.25"
+                    x:Right="0.25" x:Top="0.4"/>
+            </PageSetup>
+
+            <Print>
+                <FitWidth>1</FitWidth>
+                <FitHeight>0</FitHeight>
+            </Print>
+
+            <FreezePanes/>
+            <FrozenNoSplit/>
+            <SplitHorizontal>4</SplitHorizontal>
+            <TopRowBottomPane>4</TopRowBottomPane>
+            <ActivePane>2</ActivePane>
+
+        </WorksheetOptions>
+
+    </Worksheet>`;
+
+        // =====================================================
+        // ARQUIVO FINAL COM DUAS ABAS
+        // =====================================================
+
+        return `<?xml version="1.0" encoding="UTF-8"?>
+<?mso-application progid="Excel.Sheet"?>
+
+<Workbook
+    xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+    xmlns:o="urn:schemas-microsoft-com:office:office"
+    xmlns:x="urn:schemas-microsoft-com:office:excel"
+    xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"
+    xmlns:html="http://www.w3.org/TR/REC-html40">
+
+    ${estilos}
+
+    ${dashboard}
+
+    ${estoque}
+
+</Workbook>`;
+    }
+
+    function exportarInventarioCsv() {
+        try {
+            const listaBase = typeof obterFiltradosInventarioAtual === 'function'
+                ? obterFiltradosInventarioAtual()
+                : dadosRelatorioAtuais;
+
+            const origem = Array.isArray(listaBase) && listaBase.length
+                ? listaBase
+                : dadosRelatorioAtuais;
+
+            if (!Array.isArray(origem) || !origem.length) {
+                alert('Não há itens no estoque para exportar.');
+                return;
+            }
+
+            // =====================================================
+            // 1. IDENTIDADE E INFORMAÇÕES DO RELATÓRIO
+            // =====================================================
+
+            const agora = new Date();
+
+            const dataArquivo = [
+                agora.getFullYear(),
+                String(agora.getMonth() + 1).padStart(2, '0'),
+                String(agora.getDate()).padStart(2, '0')
+            ].join('-');
+
+            const responsavel =
+                obterIdentificadorUsuarioRelatorio() || 'Não identificado';
+
+            const geradoEm = agora.toLocaleString('pt-BR');
+
+            const formatarNumero = (valor, casas = 0) =>
+                Number(valor || 0).toLocaleString('pt-BR', {
+                    minimumFractionDigits: casas,
+                    maximumFractionDigits: casas
+                });
+
+            const totalUnidadesBase = origem.reduce(
+                (acc, item) => acc + Number(item.quantidade ?? 0),
+                0
+            );
+
+            // =====================================================
+            // 2. INDICADORES GERENCIAIS
+            // =====================================================
+
+            let totalNormais = 0;
+            let totalEstoqueBaixo = 0;
+            let totalComprar = 0;
+            let totalZerados = 0;
+            let totalVencidos = 0;
+            let totalAVencer = 0;
+            let totalReposicao = 0;
+
+            const totalCategorias = new Set();
+            const totalLocais = new Set();
+
+            let totalUnidadesReposicao = 0;
+            let totalProdutosComValidade = 0;
+
+            // =====================================================
+            // 3. CABEÇALHO PROFISSIONAL
+            // =====================================================
+
+            const cabecalho = [
+                'ID',
+                'Produto',
+                'Patrimônio',
+                'SEI',
+                'Empenho',
+                'Código de Barras',
+                'Lote / Validade',
+                'Categoria',
+                'Localização',
+                'Saldo Atual',
+                'Unidade',
+                '% do Estoque',
+                'Estoque Mínimo',
+                'Cobertura (%)',
+                'Status do Estoque',
+                'Quantidade a Comprar',
+                'Validade',
+                'Situação da Validade',
+                'Dias até Vencimento',
+                'Necessidade de Reposição',
+                'Saldo Acima do Mínimo',
+                'Classificação Gerencial'
+            ];
+
+            // =====================================================
+            // 4. PROCESSAMENTO DOS PRODUTOS
+            // =====================================================
+
+            const linhasEstruturadas = origem.map((item) => {
+
+                const qtd = Number(item.quantidade ?? 0);
+                const minimo = Number(item.estoque_minimo ?? 30);
+
+                const classif = classificarItemEstoque(item);
+                const validade = analisarValidade(item.validade);
+
+                const pctNum = totalUnidadesBase > 0
+                    ? Number(((qtd / totalUnidadesBase) * 100).toFixed(1))
+                    : 0;
+
+                const comprarQtd = classif.precisaReposicao
+                    ? classif.falta
+                    : 0;
+
+                // ---------------------------------------------
+                // Análise da validade
+                // ---------------------------------------------
+
+                let situacaoValidade = 'Não informado';
+                let diasAteVencer = '';
+                let dataValidade = String(item.validade || '').trim();
+
+                if (!dataValidade || /indeterminado/i.test(dataValidade)) {
+
+                    situacaoValidade = 'Indeterminado';
+
+                } else {
+
+                    let dia;
+                    let mes;
+                    let ano;
+
+                    // Formato brasileiro: DD/MM/AAAA ou DD-MM-AAAA
+                    const matchBR = dataValidade.match(
+                        /^(\d{1,2})[\/-](\d{1,2})[\/-](\d{2,4})$/
+                    );
+
+                    // Formato internacional: AAAA-MM-DD ou AAAA/MM/DD
+                    const matchISO = dataValidade.match(
+                        /^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})$/
+                    );
+
+                    if (matchBR) {
+
+                        dia = Number(matchBR[1]);
+                        mes = Number(matchBR[2]);
+                        ano = Number(matchBR[3]);
+
+                        if (ano < 100) ano += 2000;
+
+                    } else if (matchISO) {
+
+                        ano = Number(matchISO[1]);
+                        mes = Number(matchISO[2]);
+                        dia = Number(matchISO[3]);
+                    }
+
+                    if (dia && mes && ano) {
+
+                        const dataVal = new Date(ano, mes - 1, dia);
+
+                        if (
+                            dataVal.getFullYear() === ano &&
+                            dataVal.getMonth() === mes - 1 &&
+                            dataVal.getDate() === dia
+                        ) {
+
+                            const hoje = new Date();
+                            hoje.setHours(0, 0, 0, 0);
+
+                            dataVal.setHours(0, 0, 0, 0);
+
+                            const diferenca = Math.round(
+                                (dataVal - hoje) / 86400000
+                            );
+
+                            diasAteVencer = diferenca;
+
+                            if (diferenca < 0) {
+                                situacaoValidade = 'VENCIDO';
+                            } else if (diferenca === 0) {
+                                situacaoValidade = 'VENCE HOJE';
+                            } else if (diferenca <= 30) {
+                                situacaoValidade = 'A VENCER';
+                            } else {
+                                situacaoValidade = 'VÁLIDO';
+                            }
+
+                            dataValidade = dataVal.toLocaleDateString('pt-BR');
+                        }
+                    }
+                }
+
+                // ---------------------------------------------
+                // Indicadores de estoque
+                // ---------------------------------------------
+
+                if (qtd <= 0) {
+                    totalZerados++;
+                }
+
+                if (classif.label === 'Normal') {
+                    totalNormais++;
+                } else if (classif.label === 'Estoque Baixo') {
+                    totalEstoqueBaixo++;
+                } else if (classif.label === 'Comprar') {
+                    totalComprar++;
+                }
+
+                if (situacaoValidade === 'VENCIDO') {
+                    totalVencidos++;
+                }
+
+                if (
+                    situacaoValidade === 'A VENCER' ||
+                    situacaoValidade === 'VENCE HOJE'
+                ) {
+                    totalAVencer++;
+                }
+
+                if (classif.precisaReposicao) {
+                    totalReposicao++;
+                    totalUnidadesReposicao += Number(classif.falta || 0);
+                }
+
+                if (item.validade) {
+                    totalProdutosComValidade++;
+                }
+
+                if (item.categoria) {
+                    totalCategorias.add(String(item.categoria).trim());
+                }
+
+                if (item.localizacao) {
+                    totalLocais.add(String(item.localizacao).trim());
+                }
+
+                // ---------------------------------------------
+                // Indicadores adicionais
+                // ---------------------------------------------
+
+                const saldoAcimaMinimo = Math.max(qtd - minimo, 0);
+
+                let classificacaoGerencial = 'ESTOQUE REGULAR';
+
+                if (qtd <= 0) {
+                    classificacaoGerencial = 'CRÍTICO - SEM ESTOQUE';
+                } else if (situacaoValidade === 'VENCIDO') {
+                    classificacaoGerencial = 'ATENÇÃO - PRODUTO VENCIDO';
+                } else if (classif.precisaReposicao) {
+                    classificacaoGerencial = 'ATENÇÃO - REPOSIÇÃO';
+                } else if (situacaoValidade === 'A VENCER') {
+                    classificacaoGerencial = 'ATENÇÃO - VALIDADE PRÓXIMA';
+                }
+
+                return [
+                    item.id ?? '',
+                    item.produto || '-',
+                    item.patrimonio || '-',
+                    item.sei || '-',
+                    item.empenho || '-',
+                    item.codigo_barras || '-',
+                    item.lote_resumo || item.numero_lote || '-',
+                    item.categoria || '-',
+                    item.localizacao || '-',
+                    qtd,
+                    item.un_medida || '-',
+                    pctNum,
+                    minimo,
+                    classif.coberturaPct,
+                    classif.label,
+                    comprarQtd,
+                    dataValidade || '-',
+                    situacaoValidade,
+                    diasAteVencer,
+                    classif.precisaReposicao ? 'SIM' : 'NÃO',
+                    saldoAcimaMinimo,
+                    classificacaoGerencial
+                ];
+            });
+
+            // =====================================================
+            // 5. RESUMO EXECUTIVO
+            // =====================================================
+
+            const percentualNormal = origem.length
+                ? ((totalNormais / origem.length) * 100).toFixed(1)
+                : '0.0';
+
+            const percentualReposicao = origem.length
+                ? ((totalReposicao / origem.length) * 100).toFixed(1)
+                : '0.0';
+
+            const percentualVencidos = origem.length
+                ? ((totalVencidos / origem.length) * 100).toFixed(1)
+                : '0.0';
+
+            const resumoMeta = [
+                ['ORGANIZAÇÃO', 'MACHSoft - Gestão Inteligente de Estoque'],
+                ['RELATÓRIO', 'RELATÓRIO GERENCIAL DE INVENTÁRIO'],
+                ['DATA DE EMISSÃO', geradoEm],
+                ['RESPONSÁVEL PELA EMISSÃO', responsavel],
+
+                ['INDICADORES GERAIS', ''],
+                ['TOTAL DE PRODUTOS', formatarNumero(origem.length)],
+                ['TOTAL DE UNIDADES EM ESTOQUE', formatarNumero(totalUnidadesBase)],
+                ['CATEGORIAS CADASTRADAS', formatarNumero(totalCategorias.size)],
+                ['LOCAIS DE ARMAZENAMENTO', formatarNumero(totalLocais.size)],
+
+                ['SITUAÇÃO DO ESTOQUE', ''],
+                ['ESTOQUE NORMAL', formatarNumero(totalNormais)],
+                ['ESTOQUE BAIXO', formatarNumero(totalEstoqueBaixo)],
+                ['PRODUTOS PARA COMPRA', formatarNumero(totalComprar)],
+                ['PRODUTOS SEM ESTOQUE', formatarNumero(totalZerados)],
+                ['PRODUTOS COM NECESSIDADE DE REPOSIÇÃO', formatarNumero(totalReposicao)],
+                ['UNIDADES NECESSÁRIAS PARA REPOSIÇÃO', formatarNumero(totalUnidadesReposicao)],
+                ['PERCENTUAL DE PRODUTOS NORMAIS', `${percentualNormal}%`],
+                ['PERCENTUAL COM NECESSIDADE DE REPOSIÇÃO', `${percentualReposicao}%`],
+
+                ['CONTROLE DE VALIDADE', ''],
+                ['PRODUTOS COM VALIDADE VENCIDA', formatarNumero(totalVencidos)],
+                ['PRODUTOS PRÓXIMOS DO VENCIMENTO', formatarNumero(totalAVencer)],
+                ['PRODUTOS COM VALIDADE INFORMADA', formatarNumero(totalProdutosComValidade)],
+                ['PERCENTUAL DE PRODUTOS VENCIDOS', `${percentualVencidos}%`],
+
+                ['OBSERVAÇÃO', 'Os indicadores foram calculados com base nos produtos incluídos nesta exportação.'],
+                ['CRITÉRIO DE REPOSIÇÃO', 'Saldo atual igual ou inferior ao estoque mínimo cadastrado.'],
+                ['CRITÉRIO DE VALIDADE', 'Próximo do vencimento: até 30 dias.'],
+                ['FONTE DOS DADOS', 'Sistema de Controle de Estoque MACHSoft']
+            ];
+
+            // =====================================================
+            // 6. GERAÇÃO DO EXCEL
+            // =====================================================
+
+            if (typeof gerarXmlPlanilhaExcel !== 'function') {
+                throw new Error(
+                    'A função gerarXmlPlanilhaExcel não foi encontrada. Verifique se ela está declarada no arquivo relatorios.js.'
+                );
+            }
+
+            const xmlExcel = gerarXmlPlanilhaExcel(
+                'Estoque',
+                cabecalho,
+                linhasEstruturadas,
+                resumoMeta
+            );
+
+            if (!xmlExcel || typeof xmlExcel !== 'string') {
+                throw new Error('Não foi possível gerar o conteúdo do Excel.');
+            }
+
+            // =====================================================
+            // 7. DOWNLOAD DO ÚNICO ARQUIVO EXCEL
+            // =====================================================
+
+            const blobXls = new Blob(
+                ['\uFEFF' + xmlExcel],
+                {
+                    type: 'application/vnd.ms-excel;charset=utf-8;'
+                }
+            );
+
+            const urlXls = URL.createObjectURL(blobXls);
+            const linkXls = document.createElement('a');
+
+            linkXls.href = urlXls;
+            linkXls.download = `estoque-gerencial-${dataArquivo}.xls`;
+
+            document.body.appendChild(linkXls);
+            linkXls.click();
+            linkXls.remove();
+
+            setTimeout(() => {
+                URL.revokeObjectURL(urlXls);
+            }, 1500);
+
+            // =====================================================
+            // 8. INTEGRAÇÃO OPCIONAL COM GOOGLE PLANILHAS
+            // =====================================================
+
+            const webhookUrl =
+                localStorage.getItem('googleSheetsWebhookUrl') || '';
+
+            if (webhookUrl) {
+
+                fetch(webhookUrl, {
+                    method: 'POST',
+
+                    headers: {
+                        'Content-Type': 'text/plain;charset=utf-8'
+                    },
+
+                    body: JSON.stringify({
+
+                        titulo: `Estoque - MACHSoft (${dataArquivo})`,
+
+                        responsavel,
+                        geradoEm,
+
+                        totalItens: origem.length,
+                        totalUnidades: totalUnidadesBase,
+
+                        indicadores: {
+                            totalNormais,
+                            totalEstoqueBaixo,
+                            totalComprar,
+                            totalZerados,
+                            totalVencidos,
+                            totalAVencer,
+                            totalReposicao,
+                            totalUnidadesReposicao,
+                            totalCategorias: totalCategorias.size,
+                            totalLocais: totalLocais.size
+                        },
+
+                        resumo: resumoMeta,
+
+                        cabecalho,
+                        itens: origem
+
+                    })
+
+                })
+                    .then((r) => {
+                        if (!r.ok) {
+                            throw new Error(`Erro HTTP ${r.status}`);
+                        }
+
+                        return r.json();
+                    })
+                    .then((res) => {
+
+                        if (res && res.url) {
+
+                            const abrir = confirm(
+                                'Dados enviados ao Google Planilhas. Deseja abrir a planilha agora?'
+                            );
+
+                            if (abrir) {
+                                window.open(
+                                    res.url,
+                                    '_blank',
+                                    'noopener,noreferrer'
+                                );
+                            }
+                        }
+                    })
+                    .catch((err) => {
+                        console.warn(
+                            'Falha ao enviar para Google Planilhas:',
+                            err
+                        );
+                    });
+            }
+
+            // =====================================================
+            // 9. REGISTRO DA EXPORTAÇÃO
+            // =====================================================
+
+            console.log('======================================');
+            console.log('RELATÓRIO MACHSoft EXPORTADO');
+            console.log('======================================');
+            console.log('Produtos:', origem.length);
+            console.log('Unidades:', totalUnidadesBase);
+            console.log('Estoque normal:', totalNormais);
+            console.log('Estoque baixo:', totalEstoqueBaixo);
+            console.log('Para comprar:', totalComprar);
+            console.log('Vencidos:', totalVencidos);
+            console.log('Próximos do vencimento:', totalAVencer);
+            console.log('Reposição necessária:', totalUnidadesReposicao);
+            console.log('Responsável:', responsavel);
+            console.log('Arquivo:', `estoque-gerencial-${dataArquivo}.xls`);
+            console.log('======================================');
+
+        } catch (erro) {
+
+            console.error('ERRO AO EXPORTAR RELATÓRIO:', erro);
+
+            alert(
+                'Não foi possível exportar o relatório Excel.\n\n' +
+                'Erro: ' + (erro.message || erro)
+            );
+        }
+    }
+
 
     function garantirModalRelatorio() {
         if (modalRelatorio) return modalRelatorio;
@@ -731,6 +1439,9 @@ function iniciarRelatorioEstoque() {
                     </div>
 
                     <div class="relatorio-acoes-topo">
+                        <button type="button" id="btn-exportar-csv"
+                            class="btn-relatorio-csv">Exportar Excel</button>
+
                         <button type="button" id="btn-imprimir-relatorio"
                             class="btn-relatorio-imprimir">Imprimir / PDF</button>
 
@@ -753,6 +1464,10 @@ function iniciarRelatorioEstoque() {
                 modalRelatorio.style.display = 'none';
             }
 
+            if (e.target.id === 'btn-exportar-csv') {
+                exportarInventarioCsv();
+            }
+
             if (e.target.id === 'btn-imprimir-relatorio') {
                 window.print();
             }
@@ -767,25 +1482,60 @@ function iniciarRelatorioEstoque() {
         return modalRelatorio;
     }
 
+    function fatiarPagina30(lista, pagina = 1) {
+        const arr = Array.isArray(lista) ? lista : [];
+        const totalPaginas = Math.max(1, Math.ceil(arr.length / TAMANHO_PAGINA_30));
+        const paginaSegura = Math.min(Math.max(1, Number(pagina) || 1), totalPaginas);
+        const inicio = (paginaSegura - 1) * TAMANHO_PAGINA_30;
+        const fim = inicio + TAMANHO_PAGINA_30;
+        return {
+            itensPagina: arr.slice(inicio, fim),
+            paginaAtual: paginaSegura,
+            totalPaginas,
+            totalItens: arr.length,
+            inicioIndex: arr.length ? inicio + 1 : 0,
+            fimIndex: Math.min(fim, arr.length)
+        };
+    }
+
     function montarBlocoReposicao(lista) {
-        if (!lista.length) {
+        const ordenada = [...(Array.isArray(lista) ? lista : [])].sort((a, b) => {
+            const ca = classificarItemEstoque(a);
+            const cb = classificarItemEstoque(b);
+            if (ca.prioridade !== cb.prioridade) return ca.prioridade - cb.prioridade;
+            if (cb.falta !== ca.falta) return cb.falta - ca.falta;
+            return String(a.produto || '').localeCompare(String(b.produto || ''), 'pt-BR');
+        });
+
+        if (!ordenada.length) {
             return `
                 <div class="relatorio-bloco bloco-reposicao-ok">
                     <div class="bloco-cabecalho">
-                        <h3>Reposição de Materiais</h3>
-                        <small>Estoque regular (últimos ${LIMITE_ULTIMOS_30} produtos)</small>
+                        <h3>Fila de Reposição</h3>
+                        <small>Todos os itens estão acima do estoque mínimo</small>
                     </div>
                     <p class="reposicao-msg-ok">
-                        Todos os produtos (entre os últimos ${LIMITE_ULTIMOS_30}) estão acima do limite mínimo.
+                        Nenhum item exige compra ou reposição imediata.
                     </p>
                 </div>
             `;
         }
 
-        const cards = lista.map(item => {
+        const totalUnidadesComprar = ordenada.reduce(
+            (acc, item) => acc + classificarItemEstoque(item).falta,
+            0
+        );
+
+        const cards = ordenada.map(item => {
             const qtd = Number(item.quantidade ?? 0);
             const minimo = Number(item.estoque_minimo ?? 30);
             const classif = classificarItemEstoque(item);
+            const un = item.un_medida ? ` ${escaparHtml(item.un_medida)}` : '';
+            const docs = [
+                item.patrimonio ? `Patrim.: ${escaparHtml(item.patrimonio)}` : '',
+                item.sei ? `SEI: ${escaparHtml(item.sei)}` : '',
+                item.empenho ? `Emp: ${escaparHtml(item.empenho)}` : ''
+            ].filter(Boolean).join(' • ');
 
             return `
                 <div class="reposicao-card ${qtd <= 0 ? 'zerado' : ''}">
@@ -799,12 +1549,14 @@ function iniciarRelatorioEstoque() {
                         <span>Lote: ${escaparHtml(item.lote_resumo || item.numero_lote || '-')}</span>
                         <span>Categoria: ${escaparHtml(item.categoria || '-')}</span>
                         <span>Local: ${escaparHtml(item.localizacao || '-')}</span>
+                        ${docs ? `<span>${docs}</span>` : ''}
                     </div>
 
                     <div class="reposicao-metricas">
-                        <span>Atual: <strong>${qtd}</strong></span>
-                        <span>Mínimo: <strong>${minimo}</strong></span>
-                        <span>Comprar: <strong>+${classif.falta}</strong></span>
+                        <span>Saldo: <strong>${qtd}${un}</strong></span>
+                        <span>Mínimo: <strong>${minimo}${un}</strong></span>
+                        <span>Cobertura: <strong>${classif.coberturaPct}%</strong></span>
+                        <span>Comprar: <strong>+${classif.falta}${un}</strong></span>
                     </div>
                 </div>
             `;
@@ -813,8 +1565,8 @@ function iniciarRelatorioEstoque() {
         return `
             <div class="relatorio-bloco bloco-reposicao-alerta">
                 <div class="bloco-cabecalho">
-                    <h3>Lista de Reposição</h3>
-                    <small>${lista.length} produto(s) entre os últimos ${LIMITE_ULTIMOS_30}</small>
+                    <h3>Fila Prioritária de Reposição</h3>
+                    <small>${ordenada.length} item(ns) • +${totalUnidadesComprar.toLocaleString('pt-BR')} unidade(s) a comprar</small>
                 </div>
 
                 <div class="reposicao-grid">${cards}</div>
@@ -822,97 +1574,51 @@ function iniciarRelatorioEstoque() {
         `;
     }
 
-    function montarBlocoVencidos(lista) {
-        if (!lista.length) {
-            return `
-                <div class="relatorio-bloco">
-                    <div class="bloco-cabecalho">
-                        <h3>Controle de Validade</h3>
-                        <small>Sem alertas (últimos ${LIMITE_ULTIMOS_30} produtos)</small>
-                    </div>
-                    <p class="reposicao-msg-ok">
-                        Nenhum produto vencido entre os últimos ${LIMITE_ULTIMOS_30} registros.
-                    </p>
-                </div>
-            `;
-        }
-
-        const cards = lista.map(item => {
-            const validade = analisarValidade(item.validade);
-
-            return `
-                <div class="vencido-card">
-                    <div class="vencido-topo">
-                        <div>
-                            <span class="vencido-id">ID: ${escaparHtml(item.id)}</span>
-                            <strong>${escaparHtml(item.produto || '-')}</strong>
-                        </div>
-                        <span class="vencido-badge">VENCIDO</span>
-                    </div>
-
-                    <div class="vencido-data-destaque">
-                        Validade:
-                        <strong>${validade.texto}</strong>
-                        <small>(${validade.diasVencido} dias expirado)</small>
-                    </div>
-
-                    <div class="vencido-rodape-info">
-                        <span>Lote: <strong>${escaparHtml(item.lote_resumo || item.numero_lote || '-')}</strong></span>
-                        <span>Quantidade: <strong>${Number(item.quantidade ?? 0)}</strong></span>
-                        <span>Categoria: ${escaparHtml(item.categoria || '-')}</span>
-                        <span>Local: ${escaparHtml(item.localizacao || '-')}</span>
-                    </div>
-                </div>
-            `;
-        }).join('');
-
-        return `
-            <div class="relatorio-bloco bloco-vencidos-alerta">
-                <div class="bloco-cabecalho">
-                    <h3>Produtos com Validade Expirada</h3>
-                    <small>${lista.length} vencido(s) entre os últimos ${LIMITE_ULTIMOS_30}</small>
-                </div>
-
-                <div class="vencidos-grid">${cards}</div>
-            </div>
-        `;
-    }
-
-    function montarBlocoCategorias(lista, totalProdutos) {
+    function montarBlocoCategorias(lista, totalProdutos, totalUnidadesGeral) {
         const categorias = {};
 
         lista.forEach(item => {
             const nome = String(item.categoria || 'Sem categoria').trim();
             if (!categorias[nome]) {
-                categorias[nome] = { produtos: 0, unidades: 0 };
+                categorias[nome] = { produtos: 0, unidades: 0, reposicao: 0, comprarQtd: 0 };
             }
 
+            const classif = classificarItemEstoque(item);
             categorias[nome].produtos++;
             categorias[nome].unidades += Number(item.quantidade ?? 0);
+            if (classif.precisaReposicao) {
+                categorias[nome].reposicao++;
+                categorias[nome].comprarQtd += classif.falta;
+            }
         });
 
         const ordenadas = Object.entries(categorias)
-            .sort((a, b) => b[1].produtos - a[1].produtos);
+            .sort((a, b) => b[1].unidades - a[1].unidades || b[1].produtos - a[1].produtos);
 
         if (!ordenadas.length) {
             return '';
         }
 
         const cards = ordenadas.map(([nome, dados]) => {
-            const percentual = totalProdutos
-                ? (dados.produtos / totalProdutos) * 100
-                : 0;
+            const pctUnidades = totalUnidadesGeral > 0
+                ? (dados.unidades / totalUnidadesGeral) * 100
+                : (totalProdutos ? (dados.produtos / totalProdutos) * 100 : 0);
+
+            const pendenciaTexto = dados.reposicao > 0
+                ? ` • ${dados.reposicao} crítico(s) (+${dados.comprarQtd.toLocaleString('pt-BR')} un.)`
+                : ' • Estoque regular';
 
             return `
                 <div class="categoria-card">
                     <strong>${escaparHtml(nome)}</strong>
                     <small>
-                        ${dados.produtos} produto(s) •
-                        ${dados.unidades.toLocaleString('pt-BR')} unidades
+                        ${dados.produtos} item(ns) •
+                        ${dados.unidades.toLocaleString('pt-BR')} un. (${pctUnidades.toFixed(1)}%)
                     </small>
+                    <small>${escaparHtml(pendenciaTexto.replace(/^ • /, ''))}</small>
 
                     <div class="categoria-barra">
-                        <span style="width:${percentual.toFixed(1)}%"></span>
+                        <span style="width:${Math.min(pctUnidades, 100).toFixed(1)}%"></span>
                     </div>
                 </div>
             `;
@@ -921,64 +1627,11 @@ function iniciarRelatorioEstoque() {
         return `
             <div class="relatorio-bloco">
                 <div class="bloco-cabecalho">
-                    <h3>Distribuição por Categoria</h3>
-                    <small>${ordenadas.length} categoria(s) (últimos ${LIMITE_ULTIMOS_30} produtos)</small>
+                    <h3>Resumo por Categoria</h3>
+                    <small>${ordenadas.length} categoria(s) • Peso em unidades e necessidade de compra</small>
                 </div>
 
                 <div class="categoria-grid">${cards}</div>
-            </div>
-        `;
-    }
-
-    function montarHistoricoDeDados(historico) {
-        if (!Array.isArray(historico) || !historico.length) {
-            return `
-                <div class="relatorio-bloco">
-                    <div class="bloco-cabecalho">
-                        <h3>Histórico de Alterações</h3>
-                        <small>0 registros (limite: últimos ${LIMITE_ULTIMOS_30})</small>
-                    </div>
-                    <p class="relatorio-vazio">Nenhuma movimentação registrada.</p>
-                </div>
-            `;
-        }
-
-        const linhas = historico.map(reg => {
-            const dataHora = reg.created_at ? new Date(reg.created_at).toLocaleString('pt-BR') : '-';
-            const matchLote = String(reg.detalhe || '').match(/\[Lote:\s*([^\]]+)\]/i);
-            const loteTexto = matchLote ? matchLote[1].trim() : '-';
-            return `
-                <tr>
-                    <td>${escaparHtml(dataHora)}</td>
-                    <td><strong>${escaparHtml(reg.usuario || 'Não identificado')}</strong></td>
-                    <td>${escaparHtml(reg.tipo || '-')}</td>
-                    <td><strong>${escaparHtml(loteTexto)}</strong></td>
-                    <td>${escaparHtml(reg.detalhe || '-')}</td>
-                </tr>
-            `;
-        }).join('');
-
-        return `
-            <div class="relatorio-bloco">
-                <div class="bloco-cabecalho">
-                    <h3>Histórico de Alterações</h3>
-                    <small>Últimos ${historico.length} registro(s) (limitado aos últimos ${LIMITE_ULTIMOS_30})</small>
-                </div>
-
-                <div class="relatorio-tabela-wrap">
-                    <table class="relatorio-tabela">
-                        <thead>
-                            <tr>
-                                <th>Data / Hora</th>
-                                <th>Responsável</th>
-                                <th>Ação</th>
-                                <th>Lote</th>
-                                <th>Detalhamento</th>
-                            </tr>
-                        </thead>
-                        <tbody>${linhas}</tbody>
-                    </table>
-                </div>
             </div>
         `;
     }
@@ -1087,7 +1740,7 @@ function iniciarRelatorioEstoque() {
             <div class="relatorio-bloco bloco-reposicao-alerta" id="bloco-saidas-pendentes">
                 <div class="bloco-cabecalho">
                     <h3>Saídas Aguardando Confirmação</h3>
-                    <small>${pendentes.length} pendente(s) (últimos ${LIMITE_ULTIMOS_30})</small>
+                    <small>${pendentes.length} pendente(s)</small>
                 </div>
                 <div class="relatorio-tabela-wrap">
                     <table class="relatorio-tabela">
@@ -1158,7 +1811,7 @@ function iniciarRelatorioEstoque() {
         if (!lista.length) {
             return `
                 <tr>
-                    <td colspan="7" class="relatorio-vazio">
+                    <td colspan="8" class="relatorio-vazio">
                         Nenhuma entrega registrada para o filtro selecionado.
                     </td>
                 </tr>
@@ -1176,6 +1829,7 @@ function iniciarRelatorioEstoque() {
                     <td><strong>${escaparHtml(reg.lote_exibicao)}</strong></td>
                     <td><strong>${reg.quantidade_entregue.toLocaleString('pt-BR')}${escaparHtml(unTexto)}</strong></td>
                     <td>${escaparHtml(reg.responsavel || '-')}</td>
+                    <td>${escaparHtml(reg.aprovado_por || '-')}</td>
                     <td>${escaparHtml(dataHora)}</td>
                 </tr>
             `;
@@ -1257,7 +1911,7 @@ function iniciarRelatorioEstoque() {
         if (!lista.length) {
             return `
                 <tr>
-                    <td colspan="10" class="relatorio-vazio">
+                    <td colspan="12" class="relatorio-vazio">
                         Nenhum produto encontrado.
                     </td>
                 </tr>
@@ -1270,6 +1924,10 @@ function iniciarRelatorioEstoque() {
             const classif = classificarItemEstoque(item);
             const validade = analisarValidade(item.validade);
             const loteTexto = item.lote_resumo || item.numero_lote || '-';
+            const seiEmp = [
+                item.sei ? `SEI: ${escaparHtml(item.sei)}` : '',
+                item.empenho ? `Emp: ${escaparHtml(item.empenho)}` : ''
+            ].filter(Boolean).join('<br>') || '-';
 
             const percentual = totalUnidades > 0
                 ? ((qtd / totalUnidades) * 100).toFixed(1)
@@ -1286,12 +1944,16 @@ function iniciarRelatorioEstoque() {
                 : escaparHtml(validade.texto);
 
             return `
-                <tr class="${validade.vencido ? 'linha-vencida' : ''}">
+                <tr class="${qtd <= 0 ? 'linha-vencida' : ''}">
                     <td title="${escaparHtml(item.id)}">
                         ${escaparHtml(item.id)}
                     </td>
 
                     <td><strong>${escaparHtml(item.produto || '-')}</strong></td>
+
+                    <td>${escaparHtml(item.patrimonio || '-')}</td>
+
+                    <td>${seiEmp}</td>
 
                     <td><strong>${escaparHtml(loteTexto)}</strong></td>
 
@@ -1300,11 +1962,11 @@ function iniciarRelatorioEstoque() {
                     <td>${escaparHtml(item.localizacao || '-')}</td>
 
                     <td>
-                        ${qtd} ${unidade}
-                        <small>(${percentual}% do total)</small>
+                        <strong>${qtd}</strong> ${unidade}
+                        <small>(${percentual}%)</small>
                     </td>
 
-                    <td>${minimo}</td>
+                    <td>${minimo} <small>(${classif.coberturaPct}%)</small></td>
 
                     <td>
                         <span class="badge ${classif.badgeClasse}">
@@ -1312,7 +1974,7 @@ function iniciarRelatorioEstoque() {
                         </span>
                     </td>
 
-                    <td>${classif.precisaReposicao ? classif.falta : 0}</td>
+                    <td><strong>${classif.precisaReposicao ? classif.falta : 0}</strong></td>
 
                     <td>${validadeHtml}</td>
                 </tr>
@@ -1460,7 +2122,7 @@ function iniciarRelatorioEstoque() {
         if (!lista.length) {
             return `
                 <tr>
-                    <td colspan="7" class="relatorio-vazio">Sem movimentações de unidades para comparar anos.</td>
+                    <td colspan="8" class="relatorio-vazio">Sem movimentações de unidades para comparar anos.</td>
                 </tr>
             `;
         }
@@ -1520,8 +2182,6 @@ function iniciarRelatorioEstoque() {
     }
 
     async function abrirRelatorio() {
-        garantirEstilosRelatorio();
-
         const modal = garantirModalRelatorio();
         const conteudo = document.getElementById('relatorio-conteudo');
         const metaEl = document.getElementById('relatorio-meta');
@@ -1530,7 +2190,7 @@ function iniciarRelatorioEstoque() {
 
         conteudo.innerHTML = `
             <div class="relatorio-carregando">
-                Carregando informações do estoque (últimos ${LIMITE_ULTIMOS_30} registros)...
+                Carregando informações consolidadas do estoque (${TAMANHO_PAGINA_30} registros por página)...
             </div>
         `;
 
@@ -1543,39 +2203,17 @@ function iniciarRelatorioEstoque() {
             };
 
             const [
-                respProdutos,
-                respLotes,
-                respEntregas,
-                respUnidades,
-                respPendentes,
-                respHistorico
-            ] = await Promise.all([
-                fetch(`${SUPABASE_URL}/rest/v1/produtos?select=*&order=id.desc&limit=${LIMITE_ULTIMOS_30}`, { method: 'GET', headers }),
-                fetch(`${SUPABASE_URL}/rest/v1/lotes_produto?select=*&order=id.desc&limit=${LIMITE_ULTIMOS_30}`, { method: 'GET', headers }),
-                fetch(`${SUPABASE_URL}/rest/v1/entregas_unidade?select=*&status_aprovacao=neq.pendente&order=competencia.desc,id.desc&limit=${LIMITE_ULTIMOS_30}`, { method: 'GET', headers }),
-                fetch(`${SUPABASE_URL}/rest/v1/unidades?select=id,nome&order=nome.asc`, { method: 'GET', headers }),
-                fetch(`${SUPABASE_URL}/rest/v1/entregas_unidade?select=*&status_aprovacao=eq.pendente&order=id.desc&limit=${LIMITE_ULTIMOS_30}`, { method: 'GET', headers }),
-                fetch(`${SUPABASE_URL}/rest/v1/movimentacoes_estoque?select=*&order=created_at.desc&limit=${LIMITE_ULTIMOS_30}`, { method: 'GET', headers })
-            ]);
-
-            if (!respProdutos.ok) {
-                throw new Error(`Erro HTTP ${respProdutos.status}: ${await respProdutos.text()}`);
-            }
-
-            const [
                 itens,
                 linhasLotes,
                 entregasBrutas,
                 unidadesBrutas,
-                pendentesBrutas,
-                historicoBruto
+                pendentesBrutas
             ] = await Promise.all([
-                respProdutos.json(),
-                respLotes.ok ? respLotes.json() : [],
-                respEntregas.ok ? respEntregas.json() : [],
-                respUnidades.ok ? respUnidades.json() : [],
-                respPendentes.ok ? respPendentes.json() : [],
-                respHistorico.ok ? respHistorico.json() : []
+                buscarTodasPaginasSupabase(`${SUPABASE_URL}/rest/v1/produtos?select=*&order=id.desc`, headers),
+                buscarTodasPaginasSupabase(`${SUPABASE_URL}/rest/v1/lotes_produto?select=*&order=id.desc`, headers),
+                buscarTodasPaginasSupabase(`${SUPABASE_URL}/rest/v1/entregas_unidade?select=*&status_aprovacao=neq.pendente&order=competencia.desc,id.desc`, headers),
+                buscarTodasPaginasSupabase(`${SUPABASE_URL}/rest/v1/unidades?select=id,nome&order=nome.asc`, headers),
+                buscarTodasPaginasSupabase(`${SUPABASE_URL}/rest/v1/entregas_unidade?select=*&status_aprovacao=eq.pendente&order=id.desc`, headers)
             ]);
 
             const mapaLotes = montarMapaLotesDeLinhas(linhasLotes);
@@ -1611,6 +2249,9 @@ function iniciarRelatorioEstoque() {
             const htmlPendentes = montarBlocoSaidasPendentesDeDados(pendentesBrutas, unidadesBrutas);
             const mesesDisponiveis = [...new Set(entregasUnidade.map((e) => e.competencia))].sort().reverse();
             const unidadesDisponiveis = [...new Set(entregasUnidade.map((e) => e.unidadeNome))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+            const categoriasDisponiveis = [...new Set(
+                dadosRelatorioAtuais.map((item) => String(item.categoria || '').trim()).filter(Boolean)
+            )].sort((a, b) => a.localeCompare(b, 'pt-BR'));
 
             const agora = new Date();
             const responsavelRelatorio =
@@ -1623,7 +2264,7 @@ function iniciarRelatorioEstoque() {
                 <span>•</span>
                 <span>Responsável: <strong>${escaparHtml(responsavelRelatorio)}</strong></span>
                 <span>•</span>
-                <span>Recorte: <strong>Últimos ${LIMITE_ULTIMOS_30} registros por consulta</strong></span>
+                <span>Base: <strong>Consolidada (${TAMANHO_PAGINA_30} registros/página)</strong></span>
             `;
 
             const totalProdutos = dadosRelatorioAtuais.length;
@@ -1635,10 +2276,6 @@ function iniciarRelatorioEstoque() {
 
             const itensReposicao = dadosRelatorioAtuais.filter(
                 item => classificarItemEstoque(item).precisaReposicao
-            );
-
-            const itensVencidos = dadosRelatorioAtuais.filter(
-                item => analisarValidade(item.validade).vencido
             );
 
             const itensNormais = dadosRelatorioAtuais.filter(
@@ -1659,9 +2296,12 @@ function iniciarRelatorioEstoque() {
                 0
             );
 
+            let paginaInventario = 1;
+            let paginaConsumo = 1;
+
             conteudo.innerHTML = `
                 <div class="relatorio-aviso-limite">
-                    Aviso de desempenho: para abrir mais rápido, este relatório considera apenas os últimos ${LIMITE_ULTIMOS_30} registros de cada tabela consultada (produtos, lotes, entregas e histórico).
+                    Totais e comparativos calculados sobre todos os registros carregados, com exibição paginada em blocos de ${TAMANHO_PAGINA_30} itens por página.
                 </div>
 
                 ${htmlPendentes}
@@ -1673,49 +2313,45 @@ function iniciarRelatorioEstoque() {
 
                 <div id="painel-relatorio-geral">
                     <div class="relatorio-secao-titulo">
-                        <h3>Visão Geral do Estoque</h3>
-                        <small>Baseado nos últimos ${LIMITE_ULTIMOS_30} produtos</small>
+                        <h3>Posição de Estoque</h3>
+                        <small>Base consolidada (${totalProdutos} itens cadastrados)</small>
                     </div>
 
                     <div class="relatorio-resumo-grid">
                         <div class="relatorio-kpi">
-                            <span>Total de Produtos</span>
+                            <span>Total de Itens</span>
                             <strong>${totalProdutos.toLocaleString('pt-BR')}</strong>
-                            <small>Últimos ${LIMITE_ULTIMOS_30} cadastrados</small>
+                            <small>SKUs / registros ativos</small>
                         </div>
 
                         <div class="relatorio-kpi destaque-azul">
                             <span>Unidades em Estoque</span>
                             <strong>${totalUnidades.toLocaleString('pt-BR')}</strong>
-                            <small>Soma das quantidades</small>
+                            <small>Saldo físico total</small>
                         </div>
 
                         <div class="relatorio-kpi destaque-ok">
-                            <span>Estoque Normal</span>
+                            <span>Estoque Regular</span>
                             <strong>${itensNormais.length}</strong>
-                            <small>Acima do limite mínimo</small>
+                            <small>Acima do estoque mínimo</small>
                         </div>
 
                         <div class="relatorio-kpi destaque-alerta">
-                            <span>Reposição Necessária</span>
+                            <span>Reposição / Compra</span>
                             <strong>${itensReposicao.length}</strong>
-                            <small>${totalComprar.toLocaleString('pt-BR')} unidades a repor</small>
+                            <small>+${totalComprar.toLocaleString('pt-BR')} un. sugeridas</small>
                         </div>
 
                         <div class="relatorio-kpi destaque-aviso">
-                            <span>Produtos Vencidos</span>
-                            <strong>${itensVencidos.length}</strong>
-                            <small>${produtosZerados} produto(s) zerado(s)</small>
+                            <span>Itens Zerados</span>
+                            <strong>${produtosZerados}</strong>
+                            <small>Sem saldo disponível</small>
                         </div>
                     </div>
 
-                    ${montarBlocoCategorias(dadosRelatorioAtuais, totalProdutos)}
+                    ${montarBlocoCategorias(dadosRelatorioAtuais, totalProdutos, totalUnidades)}
 
                     ${montarBlocoReposicao(itensReposicao)}
-
-                    ${montarBlocoVencidos(itensVencidos)}
-
-                    ${montarHistoricoDeDados(historicoBruto)}
 
                     <div class="relatorio-bloco">
                         <div class="bloco-cabecalho relatorio-tabela-controles">
@@ -1725,15 +2361,19 @@ function iniciarRelatorioEstoque() {
                                 <input
                                     type="text"
                                     id="filtro-relatorio-texto"
-                                    placeholder="Buscar produto, lote, categoria, local ou ID..."
+                                    placeholder="Buscar produto, patrimônio, SEI, empenho, lote, código ou local..."
                                 >
 
+                                <select id="filtro-relatorio-categoria">
+                                    <option value="">Todas as categorias</option>
+                                    ${categoriasDisponiveis.map((c) => `<option value="${escaparHtml(c)}">${escaparHtml(c)}</option>`).join('')}
+                                </select>
+
                                 <select id="filtro-relatorio-situacao">
-                                    <option value="todos">Todos os produtos</option>
+                                    <option value="todos">Todos os itens</option>
                                     <option value="reposicao">Comprar / Estoque baixo</option>
-                                    <option value="ok">Estoque normal</option>
-                                    <option value="vencidos">Produtos vencidos</option>
-                                    <option value="zerados">Sem estoque</option>
+                                    <option value="ok">Estoque regular</option>
+                                    <option value="zerados">Sem estoque (zerados)</option>
                                 </select>
                             </div>
                         </div>
@@ -1744,26 +2384,30 @@ function iniciarRelatorioEstoque() {
                                     <tr>
                                         <th>ID</th>
                                         <th>Produto</th>
+                                        <th>Patrimônio</th>
+                                        <th>SEI / Empenho</th>
                                         <th>Lote</th>
                                         <th>Categoria</th>
                                         <th>Local</th>
-                                        <th>Quantidade</th>
-                                        <th>Mínimo</th>
+                                        <th>Saldo</th>
+                                        <th>Mínimo / Cob.</th>
                                         <th>Status</th>
-                                        <th>Repor</th>
+                                        <th>Comprar</th>
                                         <th>Validade</th>
                                     </tr>
                                 </thead>
 
-                                <tbody id="corpo-tabela-relatorio">
-                                    ${montarLinhasTabela(dadosRelatorioAtuais, totalUnidades)}
-                                </tbody>
+                                <tbody id="corpo-tabela-relatorio"></tbody>
                             </table>
                         </div>
 
-                        <div style="margin-top:14px;color:#778397;font-size:11px"
-                            id="total-itens-relatorio">
-                            Exibindo ${totalProdutos} produtos (limitado aos últimos ${LIMITE_ULTIMOS_30})
+                        <div class="relatorio-paginacao">
+                            <span id="total-itens-relatorio"></span>
+                            <div class="relatorio-paginacao-botoes">
+                                <button type="button" id="pag-inv-ant">Anterior</button>
+                                <span id="pag-inv-info">Página 1 / 1</span>
+                                <button type="button" id="pag-inv-prox">Próxima</button>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -1774,7 +2418,7 @@ function iniciarRelatorioEstoque() {
                             <div>
                                 <h3>Consumo por Unidade e Mês</h3>
                                 <small id="resumo-consumo-unidade">
-                                    ${entregasUnidade.length} entrega(s) • ${totalConsumidoUnidades.toLocaleString('pt-BR')} unidade(s) consumida(s) (últimos ${LIMITE_ULTIMOS_30})
+                                    ${entregasUnidade.length} entrega(s) • ${totalConsumidoUnidades.toLocaleString('pt-BR')} unidade(s) consumida(s)
                                 </small>
                             </div>
 
@@ -1807,13 +2451,21 @@ function iniciarRelatorioEstoque() {
                                         <th>Lote / Validade</th>
                                         <th>Qtd. Consumida</th>
                                         <th>Responsável</th>
+                                        <th>Aprovado por</th>
                                         <th>Data / Hora</th>
                                     </tr>
                                 </thead>
-                                <tbody id="corpo-tabela-consumo-unidade">
-                                    ${montarLinhasConsumoUnidade(entregasUnidade)}
-                                </tbody>
+                                <tbody id="corpo-tabela-consumo-unidade"></tbody>
                             </table>
+                        </div>
+
+                        <div class="relatorio-paginacao">
+                            <span id="pag-cons-resumo"></span>
+                            <div class="relatorio-paginacao-botoes">
+                                <button type="button" id="pag-cons-ant">Anterior</button>
+                                <span id="pag-cons-info">Página 1 / 1</span>
+                                <button type="button" id="pag-cons-prox">Próxima</button>
+                            </div>
                         </div>
                     </div>
 
@@ -1907,7 +2559,7 @@ function iniciarRelatorioEstoque() {
                 </div>
 
                 <div class="relatorio-rodape">
-                    MACHSoft • Sistema de Controle de Estoque (Recorte: últimos ${LIMITE_ULTIMOS_30} registros)
+                    MACHSoft • Sistema de Controle de Estoque (Paginação: ${TAMANHO_PAGINA_30} registros/página)
                     <br>
                     Documento gerado automaticamente pelo sistema.
                 </div>
@@ -1935,31 +2587,46 @@ function iniciarRelatorioEstoque() {
             });
 
             const inputFiltro = document.getElementById('filtro-relatorio-texto');
+            const selectCategoria = document.getElementById('filtro-relatorio-categoria');
             const selectFiltro = document.getElementById('filtro-relatorio-situacao');
             const corpoTabela = document.getElementById('corpo-tabela-relatorio');
             const totalEl = document.getElementById('total-itens-relatorio');
+            const pagInvInfo = document.getElementById('pag-inv-info');
+            const btnInvAnt = document.getElementById('pag-inv-ant');
+            const btnInvProx = document.getElementById('pag-inv-prox');
 
-            function aplicarFiltros() {
+            function obterFiltradosInventario() {
                 const termo = (inputFiltro.value || '').trim().toLowerCase();
+                const categoriaSel = selectCategoria ? selectCategoria.value : '';
                 const situacao = selectFiltro.value;
 
-                const filtrados = dadosRelatorioAtuais.filter(item => {
+                return dadosRelatorioAtuais.filter(item => {
                     const nome = String(item.produto || '').toLowerCase();
+                    const patrimonio = String(item.patrimonio || '').toLowerCase();
+                    const sei = String(item.sei || '').toLowerCase();
+                    const empenho = String(item.empenho || '').toLowerCase();
+                    const codigoBarras = String(item.codigo_barras || '').toLowerCase();
                     const lote = String(item.lote_resumo || item.numero_lote || '').toLowerCase();
-                    const categoria = String(item.categoria || '').toLowerCase();
+                    const categoria = String(item.categoria || '').trim();
+                    const categoriaLower = categoria.toLowerCase();
                     const local = String(item.localizacao || '').toLowerCase();
                     const id = String(item.id || '').toLowerCase();
+
+                    const correspondeCategoria = !categoriaSel || categoria === categoriaSel;
 
                     const correspondeTexto =
                         !termo ||
                         nome.includes(termo) ||
+                        patrimonio.includes(termo) ||
+                        sei.includes(termo) ||
+                        empenho.includes(termo) ||
+                        codigoBarras.includes(termo) ||
                         lote.includes(termo) ||
-                        categoria.includes(termo) ||
+                        categoriaLower.includes(termo) ||
                         local.includes(termo) ||
                         id.includes(termo);
 
                     const classif = classificarItemEstoque(item);
-                    const vencido = analisarValidade(item.validade).vencido;
                     const zerado = Number(item.quantidade ?? 0) <= 0;
 
                     let correspondeSituacao = true;
@@ -1968,23 +2635,54 @@ function iniciarRelatorioEstoque() {
                         correspondeSituacao = classif.precisaReposicao;
                     } else if (situacao === 'ok') {
                         correspondeSituacao = !classif.precisaReposicao;
-                    } else if (situacao === 'vencidos') {
-                        correspondeSituacao = vencido;
                     } else if (situacao === 'zerados') {
                         correspondeSituacao = zerado;
                     }
 
-                    return correspondeTexto && correspondeSituacao;
+                    return correspondeCategoria && correspondeTexto && correspondeSituacao;
                 });
+            }
 
-                corpoTabela.innerHTML = montarLinhasTabela(filtrados, totalUnidades);
+            obterFiltradosInventarioAtual = obterFiltradosInventario;
 
-                totalEl.textContent =
-                    `Exibindo ${filtrados.length} de ${totalProdutos} produtos (limitado aos últimos ${LIMITE_ULTIMOS_30})`;
+            function renderizarPaginaInventario() {
+                const filtrados = obterFiltradosInventario();
+                const pag = fatiarPagina30(filtrados, paginaInventario);
+                paginaInventario = pag.paginaAtual;
+
+                corpoTabela.innerHTML = montarLinhasTabela(pag.itensPagina, totalUnidades);
+                totalEl.textContent = pag.totalItens
+                    ? `Exibindo ${pag.inicioIndex}–${pag.fimIndex} de ${pag.totalItens} filtrado(s) (${totalProdutos} no total)`
+                    : `0 produtos encontrados (${totalProdutos} no total)`;
+
+                if (pagInvInfo) pagInvInfo.textContent = `Página ${pag.paginaAtual} / ${pag.totalPaginas}`;
+                if (btnInvAnt) btnInvAnt.disabled = pag.paginaAtual <= 1;
+                if (btnInvProx) btnInvProx.disabled = pag.paginaAtual >= pag.totalPaginas;
+            }
+
+            function aplicarFiltros() {
+                paginaInventario = 1;
+                renderizarPaginaInventario();
             }
 
             inputFiltro.addEventListener('input', aplicarFiltros);
+            selectCategoria?.addEventListener('change', aplicarFiltros);
             selectFiltro.addEventListener('change', aplicarFiltros);
+            btnInvAnt?.addEventListener('click', () => {
+                if (paginaInventario > 1) {
+                    paginaInventario -= 1;
+                    renderizarPaginaInventario();
+                }
+            });
+            btnInvProx?.addEventListener('click', () => {
+                const filtrados = obterFiltradosInventario();
+                const totalPag = Math.max(1, Math.ceil(filtrados.length / TAMANHO_PAGINA_30));
+                if (paginaInventario < totalPag) {
+                    paginaInventario += 1;
+                    renderizarPaginaInventario();
+                }
+            });
+            renderizarPaginaInventario();
 
             const selMesConsumo = document.getElementById('filtro-consumo-mes');
             const selUnidadeConsumo = document.getElementById('filtro-consumo-unidade');
@@ -1995,36 +2693,72 @@ function iniciarRelatorioEstoque() {
             const detalheMatEl = document.getElementById('corpo-detalhe-unidade-material');
             const mesBodyEl = document.getElementById('corpo-comparativo-meses');
             const anoBodyEl = document.getElementById('corpo-comparativo-anos');
+            const pagConsResumo = document.getElementById('pag-cons-resumo');
+            const pagConsInfo = document.getElementById('pag-cons-info');
+            const btnConsAnt = document.getElementById('pag-cons-ant');
+            const btnConsProx = document.getElementById('pag-cons-prox');
 
-            function aplicarFiltrosConsumo() {
+            function obterFiltradosConsumo() {
                 const mesSel = selMesConsumo ? selMesConsumo.value : '';
                 const uniSel = selUnidadeConsumo ? selUnidadeConsumo.value : '';
                 const termo = inpMaterialConsumo ? inpMaterialConsumo.value.trim().toLowerCase() : '';
 
-                const filtrados = entregasUnidade.filter((reg) => {
+                return entregasUnidade.filter((reg) => {
                     const bateMes = !mesSel || reg.competencia === mesSel;
                     const bateUni = !uniSel || reg.unidadeNome === uniSel;
                     const bateTexto = !termo ||
                         String(reg.material || '').toLowerCase().includes(termo) ||
                         String(reg.lote_exibicao || '').toLowerCase().includes(termo) ||
-                        String(reg.responsavel || '').toLowerCase().includes(termo);
+                        String(reg.responsavel || '').toLowerCase().includes(termo) ||
+                        String(reg.aprovado_por || '').toLowerCase().includes(termo);
                     return bateMes && bateUni && bateTexto;
                 });
+            }
+
+            function renderizarConsumoAtual(resetarPagina = false) {
+                if (resetarPagina) paginaConsumo = 1;
+                const filtrados = obterFiltradosConsumo();
+                const pag = fatiarPagina30(filtrados, paginaConsumo);
+                paginaConsumo = pag.paginaAtual;
 
                 const totalQtd = filtrados.reduce((acc, r) => acc + r.quantidade_entregue, 0);
-                if (corpoConsumo) corpoConsumo.innerHTML = montarLinhasConsumoUnidade(filtrados);
+                if (corpoConsumo) corpoConsumo.innerHTML = montarLinhasConsumoUnidade(pag.itensPagina);
                 if (resumoConsumo) {
-                    resumoConsumo.textContent = `${filtrados.length} entrega(s) • ${totalQtd.toLocaleString('pt-BR')} unidade(s) consumida(s) (últimos ${LIMITE_ULTIMOS_30})`;
+                    resumoConsumo.textContent = `${filtrados.length} entrega(s) • ${totalQtd.toLocaleString('pt-BR')} unidade(s) consumida(s)`;
                 }
+                if (pagConsResumo) {
+                    pagConsResumo.textContent = pag.totalItens
+                        ? `Exibindo ${pag.inicioIndex}–${pag.fimIndex} de ${pag.totalItens} entrega(s) (${TAMANHO_PAGINA_30}/pág.)`
+                        : '0 entrega(s)';
+                }
+                if (pagConsInfo) pagConsInfo.textContent = `Página ${pag.paginaAtual} / ${pag.totalPaginas}`;
+                if (btnConsAnt) btnConsAnt.disabled = pag.paginaAtual <= 1;
+                if (btnConsProx) btnConsProx.disabled = pag.paginaAtual >= pag.totalPaginas;
+
                 if (pctEl) pctEl.innerHTML = montarResumoPercentualUnidade(filtrados);
                 if (detalheMatEl) detalheMatEl.innerHTML = montarDetalheUnidadeMaterial(filtrados);
                 if (mesBodyEl) mesBodyEl.innerHTML = montarComparativoMeses(filtrados);
                 if (anoBodyEl) anoBodyEl.innerHTML = montarComparativoAnos(filtrados);
             }
 
-            selMesConsumo?.addEventListener('change', aplicarFiltrosConsumo);
-            selUnidadeConsumo?.addEventListener('change', aplicarFiltrosConsumo);
-            inpMaterialConsumo?.addEventListener('input', aplicarFiltrosConsumo);
+            selMesConsumo?.addEventListener('change', () => renderizarConsumoAtual(true));
+            selUnidadeConsumo?.addEventListener('change', () => renderizarConsumoAtual(true));
+            inpMaterialConsumo?.addEventListener('input', () => renderizarConsumoAtual(true));
+            btnConsAnt?.addEventListener('click', () => {
+                if (paginaConsumo > 1) {
+                    paginaConsumo -= 1;
+                    renderizarConsumoAtual(false);
+                }
+            });
+            btnConsProx?.addEventListener('click', () => {
+                const filtrados = obterFiltradosConsumo();
+                const totalPag = Math.max(1, Math.ceil(filtrados.length / TAMANHO_PAGINA_30));
+                if (paginaConsumo < totalPag) {
+                    paginaConsumo += 1;
+                    renderizarConsumoAtual(false);
+                }
+            });
+            renderizarConsumoAtual(true);
 
         } catch (err) {
             console.error('Erro ao gerar relatório:', err);

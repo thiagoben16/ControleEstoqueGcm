@@ -7,7 +7,7 @@ function iniciarMovimentacaoEstoque() {
     let tipoMovimentacao = null;
 
     function pegarHeadersMovimentacao() {
-        const authToken = token || SUPABASE_KEY;
+        const authToken = localStorage.getItem('tokenEstoque') || token || SUPABASE_KEY;
         return {
             'Content-Type': 'application/json',
             'apikey': SUPABASE_KEY,

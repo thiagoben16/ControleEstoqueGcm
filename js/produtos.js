@@ -1,7 +1,7 @@
 let idProdutoEditando = null;
 function iniciarAcoesEditarExcluir(atualizarTabelaCallback) {
     function pegarHeadersAuth() {
-        const authToken = token || SUPABASE_KEY;
+        const authToken = localStorage.getItem('tokenEstoque') || token || SUPABASE_KEY;
         return {
             'Content-Type': 'application/json',
             'apikey': SUPABASE_KEY,
@@ -37,8 +37,10 @@ function iniciarAcoesEditarExcluir(atualizarTabelaCallback) {
         if (tituloForm) tituloForm.textContent = `Editar Produto #${item.id}`;
 
         const btnSubmit = document.getElementById('cadastrarForm');
-        btnSubmit.style.display = 'none';
-        if (btnSubmit) btnSubmit.textContent = 'Salvar Alterações';
+        if (btnSubmit) {
+            btnSubmit.style.display = '';
+            btnSubmit.textContent = 'Salvar Alterações';
+        }
 
         secaoCadastro.style.display = 'flex';
         secaoCadastro.style.flexDirection = 'column';
@@ -64,8 +66,10 @@ function iniciarAcoesEditarExcluir(atualizarTabelaCallback) {
         const tituloForm = secaoCadastro ? secaoCadastro.querySelector('h3') : null;
         if (tituloForm) tituloForm.textContent = 'Cadastro de produtos';
         const btnSubmit = document.getElementById('cadastrarForm');
-        btnSubmit.style.display = ''
-        if (btnSubmit) btnSubmit.textContent = 'Cadastrar';
+        if (btnSubmit) {
+            btnSubmit.style.display = '';
+            btnSubmit.textContent = 'Cadastrar';
+        }
     }
 
     async function excluirProdutoPorId(id) {

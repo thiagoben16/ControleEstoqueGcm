@@ -173,175 +173,155 @@ document.addEventListener('DOMContentLoaded', () => {
             .trim()
             .toLowerCase();
 
-    async function atualizarCardsMes() {
+    async function atualizarTotaisMesCards() {
         try {
             const agora = new Date();
-
-            const inicio = new Date(
-                agora.getFullYear(),
-                agora.getMonth(),
-                1
-            ).toISOString();
-
-            const fim = new Date(
-                agora.getFullYear(),
-                agora.getMonth() + 1,
-                1
-            ).toISOString();
-
-            const authToken =
-                localStorage.getItem('tokenEstoque') || SUPABASE_KEY;
-
-            const resp = await fetch(
-                `${SUPABASE_URL}/rest/v1/movimentacoes_estoque?select=tipo,quantidade,detalhe&and=(created_at.gte.${encodeURIComponent(inicio)},created_at.lt.${encodeURIComponent(fim)})`,
-                {
-                    headers: {
-                        apikey: SUPABASE_KEY,
-                        Authorization: `Bearer ${authToken}`
-                    }
-                }
-            );
-
-            if (!resp.ok) {
-                console.error(
-                    'Erro ao buscar movimentações:',
-                    await resp.text()
-                );
-                return;
-            }
-
-            const historico = await resp.json();
-
-            let entradas = 0;
-            let saidas = 0;
-
-            for (const item of historico) {
-                const detalhe = normalizar(item.detalhe);
-                const tipo = normalizar(item.tipo);
-
-                const tipoFinal =
-                    tipo.includes('entrada') || detalhe.startsWith('entrada')
-                        ? 'entrada'
-                        : tipo.includes('saida') ||
-                            tipo.includes('retir') ||
-                            detalhe.startsWith('saida')
-                            ? 'saida'
-                            : null;
-
-                const matchQtd = detalhe.match(
-                    /^(?:entrada|saida)\s+de\s+(\d+)\b/
-                );
-
-                const qtd = matchQtd
-                    ? Number(matchQtd[1])
-                    : Number(item.quantidade) || 0;
-
-                if (tipoFinal === 'entrada') {
-                    entradas += qtd;
-                } else if (tipoFinal === 'saida') {
-                    saidas += qtd;
-                }
-            }
-
-            totalEntradasMes = entradas;
-            totalSaidasMes = saidas;
-
-            const cards = document.querySelectorAll('.resumo-cards .card');
-
-            if (cards[2]) {
-                const valor = cards[2].querySelector('.card-valor');
-                if (valor) valor.textContent = String(totalEntradasMes);
-            }
-
-            if (cards[3]) {
-                const valor = cards[3].querySelector('.card-valor');
-                if (valor) valor.textContent = String(totalSaidasMes);
-            }
-
-            const setCard = (titulo, valor) => {
-                const candidatos = [
-                    ...document.querySelectorAll('div, section, article')
-                ]
-                    .filter((el) =>
-                        normalizar(el.textContent).includes(titulo)
-                    )
-                    .sort(
-                        (a, b) =>
-                            a.textContent.length - b.textContent.length
-                    );
-
-                for (const el of candidatos) {
-                    const num = [
-                        ...el.querySelectorAll(
-                            'span, p, h1, h2, h3, strong, div'
-                        )
-                    ].find(
-                        (n) =>
-                            n.children.length === 0 &&
-                            /^[\d.]+$/.test(n.textContent.trim())
-                    );
-
-                    if (num) {
-                        num.textContent = String(valor);
-                        return;
-                    }
-                }
+            const competenciaAtual = `${agora.getFullYear()}-${String(agora.getMonth() + 1).padStart(2, '0')}`;
+            const inicioMes = new Date(agora.getFullYear(), agora.getMonth(), 1).toISOString();
+            const fimMes = new Date(agora.getFullYear(), agora.getMonth() + 1, 1).toISOString();
+            const authToken = localStorage.getItem('tokenEstoque') || token || SUPABASE_KEY;
+            const headers = {
+                'Content-Type': 'application/json',
+                'apikey': SUPABASE_KEY,
+                'Authorization': `Bearer ${authToken}`
             };
 
-            setCard('entradas (mes)', entradas);
-            setCard('saidas (mes)', saidas);
+            const [respSaidas, respMovs] = await Promise.all([
+                fetch(
+                    `${SUPABASE_URL}/rest/v1/entregas_unidade?select=quantidade_entregue,competencia,status_aprovacao&competencia=eq.${encodeURIComponent(competenciaAtual)}`,
+                    { method: 'GET', headers }
+                ),
+                fetch(
+                    `${SUPABASE_URL}/rest/v1/movimentacoes_estoque?select=tipo,quantidade,detalhe,created_at&and=(created_at.gte.${encodeURIComponent(inicioMes)},created_at.lt.${encodeURIComponent(fimMes)})&order=id.desc&limit=500`,
+                    { method: 'GET', headers }
+                )
+            ]);
 
-            console.log('Movimentações carregadas:', {
-                entradas,
-                saidas
-            });
-        } catch (erro) {
-            console.error('Erro ao atualizar cards:', erro);
+            let saidasEntregas = 0;
+            if (respSaidas.ok) {
+                const linhasSaidas = await respSaidas.json();
+                if (Array.isArray(linhasSaidas)) {
+                    saidasEntregas = linhasSaidas
+                        .filter((item) => String(item.status_aprovacao || '').toLowerCase() !== 'pendente')
+                        .reduce((acc, item) => acc + (Number(item.quantidade_entregue ?? item.quantidade ?? 0) || 0), 0);
+                }
+            }
+
+            let entradasMovs = 0;
+            let saidasMovs = 0;
+            if (respMovs.ok) {
+                const linhasMovs = await respMovs.json();
+                if (Array.isArray(linhasMovs)) {
+                    const norm = (v) => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+                    for (const item of linhasMovs) {
+                        const detalheRaw = String(item.detalhe || '');
+                        const detalhe = norm(detalheRaw);
+                        const tipo = norm(item.tipo);
+
+                        if (
+                            detalhe.includes('pendente') ||
+                            tipo.includes('pendente') ||
+                            tipo.includes('edicao') ||
+                            tipo.includes('cadastro') ||
+                            tipo.includes('exclusao') ||
+                            detalheRaw.includes('"depois"') ||
+                            detalheRaw.includes('"antes"')
+                        ) {
+                            continue;
+                        }
+
+                        const ehEntrada = tipo.includes('entrada') || /^entrada\b/.test(detalhe);
+                        const ehSaida =
+                            tipo.includes('saida') ||
+                            tipo.includes('retir') ||
+                            tipo.includes('entrega') ||
+                            tipo.includes('baixa') ||
+                            /^saida\b/.test(detalhe);
+
+                        if (!ehEntrada && !ehSaida) continue;
+
+                        const mDoisPontos = detalhe.match(/:\s*(\d+)\b/);
+                        const mDireto = detalhe.match(/(?:entrada|saida|retirada|entrega|baixa)\s*(?:de|:|em)?\s*(\d+)\b/);
+                        const mSaldo = detalhe.match(/\(saldo[^)]*?(\d+)\s*->\s*(\d+)\)/);
+
+                        let qtdItem = 0;
+                        if (mDoisPontos) {
+                            qtdItem = Number(mDoisPontos[1]) || 0;
+                        } else if (mDireto) {
+                            qtdItem = Number(mDireto[1]) || 0;
+                        } else if (Number(item.quantidade ?? item.qtd ?? 0) > 0) {
+                            qtdItem = Number(item.quantidade ?? item.qtd) || 0;
+                        } else if (mSaldo) {
+                            const antes = Number(mSaldo[1]) || 0;
+                            const depois = Number(mSaldo[2]) || 0;
+                            qtdItem = ehSaida ? Math.max(0, antes - depois) : Math.max(0, depois - antes);
+                        }
+
+                        if (ehEntrada) entradasMovs += qtdItem;
+                        else if (ehSaida) saidasMovs += qtdItem;
+                    }
+                }
+            }
+
+        totalEntradasMes = entradasMovs;
+        totalSaidasMes = Math.max(saidasEntregas, saidasMovs);
+        const cardsMes = document.querySelectorAll('.resumo-cards .card');
+        if (cardsMes && cardsMes.length >= 4) {
+            const valEntrada = cardsMes[2].querySelector('.card-valor');
+            const valSaida = cardsMes[3].querySelector('.card-valor');
+            if (valEntrada) valEntrada.textContent = String(totalEntradasMes);
+            if (valSaida) valSaida.textContent = String(totalSaidasMes);
+        }
+    
+        } catch (err) {
+            console.error('Erro ao atualizar saídas do mês nos cards:', err);
         }
     }
 
+    window.atualizarTotaisMesCards = atualizarTotaisMesCards;
+
     registrarHistoricoEstoque = async function (acao, detalhe) {
-    try {
-        const texto = `${acao || ''} ${detalhe || ''}`;
-        const textoNormalizado = texto.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+        try {
+            const texto = `${acao || ''} ${detalhe || ''}`;
+            const textoNormalizado = texto.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
-        let tipo = String(acao || 'alteracao').toLowerCase();
+            let tipo = String(acao || 'alteracao').toLowerCase();
 
-        if (textoNormalizado.includes('saida') || textoNormalizado.includes('retirada')) {
-            tipo = 'saida';
-        } else if (textoNormalizado.includes('entrada')) {
-            tipo = 'entrada';
-        }
+            if (textoNormalizado.includes('saida') || textoNormalizado.includes('retirada')) {
+                tipo = 'saida';
+            } else if (textoNormalizado.includes('entrada')) {
+                tipo = 'entrada';
+            }
 
-        const quantidadeEncontrada = String(detalhe || '').match(/(?:quantidade|qtd|de)\s*:?\s*(\d+)/i);
-        const quantidade = quantidadeEncontrada ? Number(quantidadeEncontrada[1]) : 0;
-        const authToken = localStorage.getItem('tokenEstoque') || SUPABASE_KEY;
+            const quantidadeEncontrada = String(detalhe || '').match(/(?:^(?:entrada|sa[ií]da)\s+de\s+|(?:quantidade|qtd)\s*:?\s*)(\d+)/i);
+            const quantidade = quantidadeEncontrada ? Number(quantidadeEncontrada[1]) : 0;
+            const authToken = localStorage.getItem('tokenEstoque') || SUPABASE_KEY;
 
-        const resposta = await fetch(`${SUPABASE_URL}/rest/v1/movimentacoes_estoque`, {
-            method: 'POST',
-            headers: {
-                apikey: SUPABASE_KEY,
-                Authorization: `Bearer ${authToken}`,
-                'Content-Type': 'application/json',
-                Prefer: 'return=minimal'
-            },
-            body: JSON.stringify({
-                tipo,
-                quantidade,
-                usuario: obterNomeUsuarioAtual(),
-                detalhe: String(detalhe || '')
-            })
-        });
+            const resposta = await fetch(`${SUPABASE_URL}/rest/v1/movimentacoes_estoque`, {
+                method: 'POST',
+                headers: {
+                    apikey: SUPABASE_KEY,
+                    Authorization: `Bearer ${authToken}`,
+                    'Content-Type': 'application/json',
+                    Prefer: 'return=minimal'
+                },
+                body: JSON.stringify({
+                    tipo,
+                    quantidade,
+                    usuario: obterNomeUsuarioAtual(),
+                    detalhe: String(detalhe || '')
+                })
+            });
 
-        if (!resposta.ok) {
-            const erro = await resposta.text();
-            throw new Error(`Erro ao registrar histórico (${resposta.status}): ${erro}`);
-        }
+            if (!resposta.ok) {
+                const erro = await resposta.text();
+                throw new Error(`Erro ao registrar histórico (${resposta.status}): ${erro}`);
+            }
 
-        await atualizarCardsMes();
-        await renderizarHistoricoEstoque();
+            await atualizarTotaisMesCards();
+            await renderizarHistoricoEstoque();
 
-        return true;
+            return true;
 
         } catch (erro) {
             console.error('Falha ao registrar histórico:', erro);
@@ -353,10 +333,10 @@ document.addEventListener('DOMContentLoaded', () => {
     if (document.readyState === 'loading') {
         document.addEventListener(
             'DOMContentLoaded',
-            atualizarCardsMes
+            atualizarTotaisMesCards
         );
     } else {
-        atualizarCardsMes();
+        atualizarTotaisMesCards();
     }
 })();
 
@@ -590,27 +570,66 @@ document.addEventListener('DOMContentLoaded', () => {
 
     async function imprimirHistoricoAlteracoes() {
         const authToken = localStorage.getItem('tokenEstoque') || SUPABASE_KEY;
-        const r = await fetch(
-            `${SUPABASE_URL}/rest/v1/movimentacoes_estoque?select=*&order=created_at.desc&limit=500`,
-            {
-                headers: {
-                    apikey: SUPABASE_KEY,
-                    Authorization: `Bearer ${authToken}`
-                }
-            }
-        );
+        const headersAuth = {
+            apikey: SUPABASE_KEY,
+            Authorization: `Bearer ${authToken}`
+        };
+
+        const [r, rProd] = await Promise.all([
+            fetch(
+                `${SUPABASE_URL}/rest/v1/movimentacoes_estoque?select=*&order=created_at.desc&limit=500`,
+                { headers: headersAuth }
+            ),
+            fetch(
+                `${SUPABASE_URL}/rest/v1/produtos?select=id,produto,numero_lote,categoria,un_medida&limit=1000`,
+                { headers: headersAuth }
+            )
+        ]);
 
         if (!r.ok) return alert('Erro ao carregar histórico.');
         const raw = await r.json();
+        const produtosLista = rProd.ok ? await rProd.json() : [];
+        const mapaProdutos = new Map(
+            (Array.isArray(produtosLista) ? produtosLista : []).map((p) => [String(p.id), p])
+        );
 
         const dados = (Array.isArray(raw) ? raw : []).map((reg) => {
             const dt = reg.created_at ? new Date(reg.created_at) : null;
             const dataHora = dt ? dt.toLocaleString('pt-BR') : '-';
             const iso = dt ? dt.toISOString().slice(0, 10) : '';
-            const matchLote = String(reg.detalhe || '').match(/\[Lote:\s*([^\]]+)\]/i);
-            const loteTxt = matchLote ? matchLote[1].trim() : '-';
-            const regAdaptado = { ...reg, dataHora, acao: reg.tipo, loteTxt };
-            return { reg: regAdaptado, iso, meta: tpH(regAdaptado) };
+            const detalheStr = String(reg.detalhe || '');
+            const matchLote = detalheStr.match(/\[Lote:\s*([^\]]+)\]/i);
+            const matchIdProd = detalheStr.match(/\b(?:produto[_\s-]?id|id)\s*[:=#]?\s*(\d+)\b/i);
+            const prodRef = reg.produto_id
+                ? mapaProdutos.get(String(reg.produto_id))
+                : (matchIdProd ? mapaProdutos.get(matchIdProd[1]) : null);
+
+            const loteTxt = matchLote
+                ? matchLote[1].trim()
+                : (prodRef?.numero_lote || '-');
+
+            const tipoNorm = String(reg.tipo || '')
+                .normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+            const detNorm = detalheStr
+                .normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+            const matchQtd = detNorm.match(/(?:entrada|saida|retirada)\b[^:\n]*:\s*(\d+)\b|(?:entrada|saida|retirada)\s+(?:de\s+)?(\d+)\b/i);
+            const qtdNumero = Number(reg.quantidade) || (matchQtd ? Number(matchQtd[1] || matchQtd[2]) : null);
+
+            let meta;
+            if (tipoNorm.includes('entrada') || detNorm.startsWith('entrada') || /\bentrada\b/.test(detNorm)) {
+                meta = { tipo: 'Entrada', cls: 'g', qtd: qtdNumero };
+            } else if (tipoNorm.includes('saida') || tipoNorm.includes('retir') || /^sa[ií]da/.test(detNorm) || /\b(saida|retirada)\b/.test(detNorm)) {
+                meta = { tipo: 'Saída', cls: 'r', qtd: qtdNumero };
+            } else {
+                meta = tpH({ ...reg, acao: reg.tipo });
+            }
+
+            const detalheComProduto = prodRef?.produto && !detNorm.includes(String(prodRef.produto).toLowerCase())
+                ? `${detalheStr} (${prodRef.produto})`
+                : detalheStr;
+
+            const regAdaptado = { ...reg, detalhe: detalheComProduto, dataHora, acao: reg.tipo, loteTxt };
+            return { reg: regAdaptado, iso, meta };
         });
 
         const users = [...new Set(dados.map((x) => String(x.reg.usuario || 'Não identificado').trim()))]
@@ -659,6 +678,44 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         );
     }
+
+    new MutationObserver(() => {
+        const modal = document.getElementById('modal-relatorio-estoque');
+        if (!modal) return;
+
+        modal.querySelectorAll('.relatorio-bloco').forEach((b) => {
+            const t = (b.querySelector('h3')?.textContent || '').toLowerCase();
+            if (t.includes('validade')) b.dataset.blocoRelatorio = 'vencidos';
+            if (t.includes('histórico')) b.dataset.blocoRelatorio = 'historico';
+        });
+
+        const acoes = modal.querySelector('.relatorio-acoes-topo');
+        const fechar = modal.querySelector('#btn-fechar-relatorio');
+
+        if (!acoes || modal.querySelector('#btn-imprimir-vencidos')) return;
+
+        acoes.insertBefore(
+            h('button', {
+                type: 'button',
+                id: 'btn-imprimir-vencidos',
+                class: 'btn-relatorio-secundario',
+                text: 'Imprimir Vencidos',
+                on: { click: imprimirVencidosDetalhado }
+            }),
+            fechar || null
+        );
+
+        acoes.insertBefore(
+            h('button', {
+                type: 'button',
+                id: 'btn-imprimir-historico',
+                class: 'btn-relatorio-secundario',
+                text: 'Imprimir Histórico',
+                on: { click: imprimirHistoricoAlteracoes }
+            }),
+            fechar || null
+        );
+    }).observe(document.body, { childList: true, subtree: true });
 
     new MutationObserver(() => {
         const modal = document.getElementById('modal-relatorio-estoque');
