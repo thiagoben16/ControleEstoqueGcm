@@ -260,10 +260,13 @@ function iniciarTabelaProdutos() {
             }
 
             let saidasEntregas = 0;
+            let qtdLinhasEntregas = 0;
             if (respSaidas.ok) {
                 const linhasSaidas = await respSaidas.json();
                 if (Array.isArray(linhasSaidas)) {
-                    saidasEntregas = linhasSaidas.filter((item) => String(item.status_aprovacao || '').toLowerCase() !== 'pendente').reduce((acc, item) => acc + (Number(item.quantidade_entregue ?? item.quantidade ?? 0) || 0), 0);
+                    const aprovadas = linhasSaidas.filter((item) => String(item.status_aprovacao || '').toLowerCase() !== 'pendente');
+                    qtdLinhasEntregas = aprovadas.length;
+                    saidasEntregas = aprovadas.reduce((acc, item) => acc + (Number(item.quantidade_entregue ?? item.quantidade ?? 0) || 0), 0);
                 }
             }
 
@@ -274,7 +277,8 @@ function iniciarTabelaProdutos() {
                 if (Array.isArray(linhasMovs)) {
                     for (const item of linhasMovs) {
                         const detalheRaw = String(item.detalhe || '');
-                        const detalhe = normalizarTextoBusca(detalheRaw);
+                        const detalheSemLote = detalheRaw.replace(/\[lote:[^\]]*\]/gi, '');
+                        const detalhe = normalizarTextoBusca(detalheSemLote);
                         const tipo = normalizarTextoBusca(item.tipo);
 
                         if (detalhe.includes('pendente') || tipo.includes('pendente') || tipo.includes('edicao') || tipo.includes('exclusao') || detalheRaw.includes('"depois"') || detalheRaw.includes('"antes"')) continue;
@@ -296,17 +300,15 @@ function iniciarTabelaProdutos() {
                         const ehSaida = tipo.includes('saida') || tipo.includes('retir') || tipo.includes('entrega') || tipo.includes('baixa') || /^saida\b/.test(detalhe);
                         if (!ehEntrada && !ehSaida) continue;
 
-                        const mDoisPontos = detalhe.match(/:\s*(\d+)\b/);
-                        const mDireto = detalhe.match(/(?:entrada|saida|retirada|entrega|baixa)\s*(?:de|:|em)?\s*(\d+)\b/);
+                        const mDireto = detalhe.match(/\b(?:entrada|saida|retirada|entrega|baixa)\s+(?:de|em)\s+(\d+)\b/);
                         const mSaldo = detalhe.match(/\(saldo[^)]*?(\d+)\s*->\s*(\d+)\)/);
+                        const qtdColuna = Number(item.quantidade ?? item.qtd ?? 0) || 0;
 
                         let qtdItem = 0;
-                        if (mDoisPontos) {
-                            qtdItem = Number(mDoisPontos[1]) || 0;
-                        } else if (mDireto) {
+                        if (mDireto) {
                             qtdItem = Number(mDireto[1]) || 0;
-                        } else if (Number(item.quantidade ?? item.qtd ?? 0) > 0) {
-                            qtdItem = Number(item.quantidade ?? item.qtd) || 0;
+                        } else if (qtdColuna > 0) {
+                            qtdItem = qtdColuna;
                         } else if (mSaldo) {
                             const antes = Number(mSaldo[1]) || 0;
                             const depois = Number(mSaldo[2]) || 0;
@@ -320,7 +322,7 @@ function iniciarTabelaProdutos() {
             }
 
             totalEntradasMes = entradasMovs;
-            totalSaidasMes = Math.max(saidasEntregas, saidasMovs);
+            totalSaidasMes = qtdLinhasEntregas > 0 ? saidasEntregas : saidasMovs;
             atualizarCardsResumo(ultimaLista);
         } catch (err) {
             console.error('Erro ao atualizar totais do mês nos cards:', err);
