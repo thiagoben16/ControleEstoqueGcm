@@ -1,3 +1,13 @@
+let resumoGeralBanco = null;
+
+function normalizarTextoBusca(texto) {
+    return String(texto || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .trim();
+}
+
 function obterInfoValidadeTabela(validadeStr) {
     if (!validadeStr) return { vencido: false, diasVencido: 0 };
     const limpo = String(validadeStr).trim();
@@ -33,22 +43,17 @@ function verificarProdutoVencido(validadeStr) {
 function atualizarCardsResumo(lista) {
     const cards = document.querySelectorAll('.resumo-cards .card');
     if (!cards || cards.length === 0) return;
-    const totalItens = lista.length;
-    const estoqueBaixo = lista.filter((item) => {
-        const qtd = Number(item.quantidade ?? 0);
-        const minimo = Number(item.estoque_minimo ?? 30);
-        const statusNormalizado = String(item.status || 'ativo').toLowerCase().trim();
-        const isComprar = qtd <= 0 || statusNormalizado === 'inativo' || statusNormalizado === 'comprar';
-        return !isComprar && qtd <= minimo;
-    }).length;
-    const totalVencidos = lista.filter((item) => verificarProdutoVencido(item.validade_lote_ativa ?? item.validade)).length;
+
+    if (!resumoGeralBanco) return;
+
     const dadosCards = [
-        { valor: totalItens, detalhe: 'Últimos 30 produtos no estoque' },
-        { valor: estoqueBaixo, detalhe: 'Abaixo ou no limite mínimo' },
-        { valor: totalEntradasMes, detalhe: 'Entradas registadas no mês' },
-        { valor: totalSaidasMes, detalhe: 'Saídas registadas no mês' },
-        { valor: totalVencidos, detalhe: totalVencidos === 1 ? '1 produto com validade expirada' : 'Produtos com validade expirada' }
+        { valor: resumoGeralBanco.totalProdutos, detalhe: 'Total de produtos cadastrados' },
+        { valor: resumoGeralBanco.estoqueBaixo, detalhe: 'Abaixo ou no limite mínimo' },
+        { valor: totalEntradasMes, detalhe: 'Unidades que entraram no mês' },
+        { valor: totalSaidasMes, detalhe: 'Unidades que saíram no mês' },
+        { valor: resumoGeralBanco.totalVencidos, detalhe: resumoGeralBanco.totalVencidos === 1 ? '1 produto com validade expirada' : 'Produtos com validade expirada' }
     ];
+
     cards.forEach((card, indice) => {
         if (!dadosCards[indice]) return;
         const valorEl = card.querySelector('.card-valor');
@@ -63,6 +68,8 @@ function iniciarTabelaProdutos() {
     let produtosCache = [];
     let lotesPorProdutoCache = new Map();
     let listaAtualRenderizada = [];
+    let limiteTabela = LIMITE_ULTIMOS_30;
+    let ultimaLista = [];
 
     function montarHeadersSupabase() {
         return {
@@ -117,12 +124,7 @@ function iniciarTabelaProdutos() {
         linhas.forEach((lote) => {
             const prodId = String(lote.produto_id ?? '').trim();
             if (!prodId) return;
-            const atual = mapa.get(prodId) || {
-                validadeProxima: '',
-                menorData: Infinity,
-                qtdLotes: 0,
-                lotesLista: []
-            };
+            const atual = mapa.get(prodId) || { validadeProxima: '', menorData: Infinity, qtdLotes: 0, lotesLista: [] };
             atual.qtdLotes += Number(lote.quantidade_atual ?? 0);
             const rotulo = montarRotuloLoteTabela(lote);
             if (rotulo) atual.lotesLista.push(rotulo);
@@ -134,27 +136,6 @@ function iniciarTabelaProdutos() {
             mapa.set(prodId, atual);
         });
         return mapa;
-    }
-
-    async function carregarLotesAtivosMapa() {
-        try {
-            const resposta = await fetch(
-                `${SUPABASE_URL}/rest/v1/lotes_produto?select=*&quantidade_atual=gt.0&order=id.desc&limit=${LIMITE_ULTIMOS_30}`,
-                {
-                    method: 'GET',
-                    headers: montarHeadersSupabase()
-                }
-            );
-            if (!resposta.ok) {
-                console.warn('Não foi possível ler lotes_produto na tabela:', resposta.status);
-                return new Map();
-            }
-            const linhas = await resposta.json();
-            return montarMapaLotesTabela(linhas);
-        } catch (e) {
-            console.error('Erro ao buscar lotes para a tabela:', e);
-            return new Map();
-        }
     }
 
     function enriquecerProdutosComLotes(listaProdutos, mapaLotes) {
@@ -171,12 +152,7 @@ function iniciarTabelaProdutos() {
                 loteDescricao = `Sem lote | Val: ${item.validade}`;
             }
 
-            return {
-                ...item,
-                validade_lote_ativa: validadeEfetiva,
-                total_lotes_ativos: infoLote ? infoLote.qtdLotes : 0,
-                lote_ativo_descricao: loteDescricao
-            };
+            return { ...item, validade_lote_ativa: validadeEfetiva, total_lotes_ativos: infoLote ? infoLote.qtdLotes : 0, lote_ativo_descricao: loteDescricao };
         });
     }
 
@@ -194,10 +170,7 @@ function iniciarTabelaProdutos() {
             if (!acoesEditarExcluir) return;
             const btnEditar = e.target.closest('.btn-acao.editar');
             const btnExcluir = e.target.closest('.btn-acao.excluir');
-
-            if (btnEditar || btnExcluir) {
-                acoesEditarExcluir.configurarAcoesTabela(listaAtualRenderizada);
-            }
+            if (btnEditar || btnExcluir) acoesEditarExcluir.configurarAcoesTabela(listaAtualRenderizada);
         });
     }
 
@@ -206,8 +179,8 @@ function iniciarTabelaProdutos() {
         listaAtualRenderizada = Array.isArray(lista) ? lista : [];
         tabelaCorpo.innerHTML = '';
         if (listaAtualRenderizada.length === 0) {
-            tabelaCorpo.innerHTML = `<tr><td colspan="9" style="text-align: center; padding: 20px;">Nenhum produto encontrado (últimos ${LIMITE_ULTIMOS_30}).</td></tr>`;
-            if (totalRegistros) totalRegistros.textContent = `Exibindo 0 registros (limitado aos últimos ${LIMITE_ULTIMOS_30})`;
+            tabelaCorpo.innerHTML = `<tr><td colspan="9" style="text-align: center; padding: 20px;">Nenhum produto encontrado.</td></tr>`;
+            if (totalRegistros) totalRegistros.textContent = `Exibindo 0 registros`;
             atualizarCardsResumo(listaAtualRenderizada);
             return;
         }
@@ -223,217 +196,209 @@ function iniciarTabelaProdutos() {
                 const textoDias = infoValidade.diasVencido === 1 ? 'vencido há 1 dia' : `vencido há ${infoValidade.diasVencido} dias`;
                 produtoHtml = `<span class="produto-vencido">${nomeBase} (vencido) <small class="dias-vencido">(${textoDias})</small></span>`;
             }
-            if (item.lote_ativo_descricao) {
-                produtoHtml += `<br><small class="lote-info-tabela">${item.lote_ativo_descricao}</small>`;
-            }
+            if (item.lote_ativo_descricao) produtoHtml += `<br><small class="lote-info-tabela">${item.lote_ativo_descricao}</small>`;
             const tr = document.createElement('tr');
             if (infoValidade.vencido) tr.classList.add('linha-vencida');
-            tr.innerHTML = `
-                <td class="col-id">#${idSupabase}</td>
-                <td class="col-produto">${produtoHtml}</td>
-                <td>${item.patrimonio || '-'}</td>
-                <td>${item.categoria || '-'}</td>
-                <td>${item.localizacao || '-'}</td>
-                <td class="col-qtd">${qtd}</td>
-                <td>${item.un_medida || '-'}</td>
-                <td>${criarBadgeStatus(qtd, minimo, item.status)}</td>
-                <td class="col-acoes">
-                    <button type="button" class="btn-acao editar" data-id="${idSupabase}">Editar</button>
-                    <button type="button" class="btn-acao excluir" data-id="${idSupabase}">Excluir</button>
-                </td>
-            `;
+            tr.innerHTML = `<td class="col-id">#${idSupabase}</td><td class="col-produto">${produtoHtml}</td><td>${item.patrimonio || '-'}</td><td>${item.categoria || '-'}</td><td>${item.localizacao || '-'}</td><td class="col-qtd">${qtd}</td><td>${item.un_medida || '-'}</td><td>${criarBadgeStatus(qtd, minimo, item.status)}</td><td class="col-acoes"><button type="button" class="btn-acao editar" data-id="${idSupabase}">Editar</button><button type="button" class="btn-acao excluir" data-id="${idSupabase}">Excluir</button></td>`;
             fragment.appendChild(tr);
         });
         tabelaCorpo.appendChild(fragment);
-        if (totalRegistros) totalRegistros.textContent = `Exibindo ${listaAtualRenderizada.length} registros (limitado aos últimos ${LIMITE_ULTIMOS_30})`;
+        if (totalRegistros) totalRegistros.textContent = `Exibindo ${listaAtualRenderizada.length} registros`;
         atualizarCardsResumo(listaAtualRenderizada);
         if (acoesEditarExcluir) acoesEditarExcluir.configurarAcoesTabela(listaAtualRenderizada);
     }
 
-    function montarUrlFiltroSupabase() {
-        const termo = inputBusca ? inputBusca.value.trim() : '';
-        const termoSemTraco = termo.replace(/^#/, '');
-        const params = new URLSearchParams();
-        params.set('select', '*');
-        params.set('order', 'id.desc');
-        params.set('limit', String(LIMITE_ULTIMOS_30));
-        if (termoSemTraco) {
-            const termoEscapado = termoSemTraco.replace(/[%_,]/g, '');
-            const condicoes = [`produto.ilike.*${termoEscapado}*`, `patrimonio.ilike.*${termoEscapado}*`];
-            if (/^\d+$/.test(termoSemTraco)) condicoes.push(`id.eq.${termoSemTraco}`);
-            params.set('or', `(${condicoes.join(',')})`);
-        }
-        return `${SUPABASE_URL}/rest/v1/produtos?${params.toString()}`;
+    const btnMais = document.createElement('button');
+    btnMais.type = 'button';
+    btnMais.style.cssText = 'display:none;margin:10px auto;padding:8px 14px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;font-weight:700;cursor:pointer';
+    btnMais.addEventListener('click', () => { limiteTabela += LIMITE_ULTIMOS_30; desenhar(); });
+
+    function desenhar() {
+        const visiveis = ultimaLista.slice(0, limiteTabela);
+        renderizarTabela(visiveis);
+        const tbody = document.querySelector('tbody');
+        const host = tbody?.closest('table')?.parentElement;
+        if (host && !btnMais.parentElement) host.append(btnMais);
+        const faltam = ultimaLista.length - visiveis.length;
+        btnMais.style.display = faltam > 0 ? 'block' : 'none';
+        btnMais.textContent = `Mostrar mais (${faltam})`;
     }
 
-    (() => {
-        let limiteTabela = LIMITE_ULTIMOS_30, ultimaLista = [];
-        const btnMais = document.createElement('button');
-        btnMais.type = 'button';
-        btnMais.style.cssText = 'display:none;margin:10px auto;padding:8px 14px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;font-weight:700;cursor:pointer';
-        btnMais.addEventListener('click', () => { limiteTabela += LIMITE_ULTIMOS_30; desenhar(); });
+    async function atualizarTotaisMesCards() {
+        try {
+            const agora = new Date();
+            const competenciaAtual = `${agora.getFullYear()}-${String(agora.getMonth() + 1).padStart(2, '0')}`;
+            const inicioMes = new Date(agora.getFullYear(), agora.getMonth(), 1).toISOString();
+            const fimMes = new Date(agora.getFullYear(), agora.getMonth() + 1, 1).toISOString();
+            const headers = montarHeadersSupabase();
 
-        function desenhar() {
-            const visiveis = ultimaLista.slice(0, limiteTabela);
-            renderizarTabela(visiveis);
-            const tbody = document.querySelector('tbody');
-            const host = tbody?.closest('table')?.parentElement;
-            if (host && !btnMais.parentElement) host.append(btnMais);
-            const faltam = ultimaLista.length - visiveis.length;
-            btnMais.style.display = faltam > 0 ? 'block' : 'none';
-            btnMais.textContent = `Mostrar mais (${faltam})`;
-        }
+            const [respSaidas, respMovs, respTodosProdutos, respTodosLotes] = await Promise.all([
+                fetch(`${SUPABASE_URL}/rest/v1/entregas_unidade?select=*&competencia=eq.${encodeURIComponent(competenciaAtual)}`, { method: 'GET', headers }),
+                fetch(`${SUPABASE_URL}/rest/v1/movimentacoes_estoque?select=*&and=(created_at.gte.${encodeURIComponent(inicioMes)},created_at.lt.${encodeURIComponent(fimMes)})&order=id.desc`, { method: 'GET', headers }),
+                fetch(`${SUPABASE_URL}/rest/v1/produtos?select=*`, { method: 'GET', headers }),
+                fetch(`${SUPABASE_URL}/rest/v1/lotes_produto?select=*`, { method: 'GET', headers })
+            ]);
 
-        buscarProdutos = async function (forcarBanco = true) {
-            try {
-                if (forcarBanco || !produtosCache.length) {
-                    const headers = montarHeadersSupabase();
-                    const [resProd, resLotes] = await Promise.all([
-                        fetch(`${SUPABASE_URL}/rest/v1/produtos?select=*&order=id.desc&limit=${LIMITE_ULTIMOS_30}`, {
-                            method: 'GET',
-                            headers
-                        }),
-                        fetch(`${SUPABASE_URL}/rest/v1/lotes_produto?select=*&quantidade_atual=gt.0&order=id.desc&limit=${LIMITE_ULTIMOS_30}`, {
-                            method: 'GET',
-                            headers
-                        })
-                    ]);
-                    if (!resProd.ok) return console.error('Erro ao buscar produtos:', resProd.status, await resProd.text());
-                    const todos = await resProd.json();
-                    const linhasLotes = resLotes.ok ? await resLotes.json() : [];
-                    lotesPorProdutoCache = montarMapaLotesTabela(linhasLotes);
-                    produtosCache = enriquecerProdutosComLotes(Array.isArray(todos) ? todos : [], lotesPorProdutoCache);
-                }
-                let listaFiltrada = [...produtosCache];
-                const termo = inputBusca ? inputBusca.value.trim().toLowerCase().replace(/^#/, '') : '';
-                const statusSel = filtroBusca ? filtroBusca.value : 'todosItens';
-                if (termo) {
-                    listaFiltrada = listaFiltrada.filter((item) => {
-                        const nome = String(item.produto || '').toLowerCase();
-                        const pat = String(item.patrimonio || '').toLowerCase();
-                        return nome.includes(termo) || pat.includes(termo) || String(item.id ?? '') === termo;
-                    });
-                }
-                if (statusSel === 'estoqueBaixo' || statusSel === 'estoqueNormal') {
-                    listaFiltrada = listaFiltrada.filter((item) => {
-                        const qtd = Number(item.quantidade ?? 0), min = Number(item.estoque_minimo ?? 30);
-                        const st = String(item.status || 'ativo').toLowerCase().trim();
-                        const isComprar = qtd <= 0 || st === 'inativo' || st === 'comprar';
-                        return !isComprar && (statusSel === 'estoqueBaixo' ? qtd <= min : qtd > min);
-                    });
-                }
-                await atualizarTotaisMesCards();
-                ultimaLista = listaFiltrada;
-                limiteTabela = LIMITE_ULTIMOS_30;
-                async function atualizarTotaisMesCards() {
-                    try {
-                        const agora = new Date();
-                        const competenciaAtual = `${agora.getFullYear()}-${String(agora.getMonth() + 1).padStart(2, '0')}`;
-                        const inicioMes = new Date(agora.getFullYear(), agora.getMonth(), 1).toISOString();
-                        const fimMes = new Date(agora.getFullYear(), agora.getMonth() + 1, 1).toISOString();
-                        const headers = montarHeadersSupabase();
+            if (respTodosProdutos.ok) {
+                const todosProdutos = await respTodosProdutos.json();
+                const todosLotesRaw = respTodosLotes.ok ? await respTodosLotes.json() : [];
+                const todosLotes = Array.isArray(todosLotesRaw) ? todosLotesRaw.filter((l) => Number(l.quantidade_atual ?? l.quantidade ?? 0) > 0) : [];
+                const mapaLotesGeral = montarMapaLotesTabela(todosLotes);
+                const produtosCompletos = enriquecerProdutosComLotes(Array.isArray(todosProdutos) ? todosProdutos : [], mapaLotesGeral);
 
-                        const [respSaidas, respMovs] = await Promise.all([
-                            fetch(
-                                `${SUPABASE_URL}/rest/v1/entregas_unidade?select=quantidade_entregue,competencia,status_aprovacao&competencia=eq.${encodeURIComponent(competenciaAtual)}`,
-                                { method: 'GET', headers }
-                            ),
-                            fetch(
-                                `${SUPABASE_URL}/rest/v1/movimentacoes_estoque?select=tipo,quantidade,detalhe,created_at&and=(created_at.gte.${encodeURIComponent(inicioMes)},created_at.lt.${encodeURIComponent(fimMes)})&order=id.desc&limit=500`,
-                                { method: 'GET', headers }
-                            )
-                        ]);
-                        let saidasEntregas = 0;
-                        if (respSaidas.ok) {
-                            const linhasSaidas = await respSaidas.json();
-                            if (Array.isArray(linhasSaidas)) {
-                                saidasEntregas = linhasSaidas
-                                    .filter((item) => String(item.status_aprovacao || '').toLowerCase() !== 'pendente')
-                                    .reduce((acc, item) => acc + (Number(item.quantidade_entregue ?? item.quantidade ?? 0) || 0), 0);
+                resumoGeralBanco = {
+                    totalProdutos: produtosCompletos.length,
+                    estoqueBaixo: produtosCompletos.filter((item) => {
+                        const qtd = Number(item.quantidade ?? 0);
+                        const minimo = Number(item.estoque_minimo ?? 30);
+                        const statusNorm = String(item.status || 'ativo').toLowerCase().trim();
+                        const isComprar = qtd <= 0 || statusNorm === 'inativo' || statusNorm === 'comprar';
+                        return !isComprar && qtd <= minimo;
+                    }).length,
+                    totalVencidos: produtosCompletos.filter((item) => verificarProdutoVencido(item.validade_lote_ativa ?? item.validade)).length
+                };
+            }
+
+            let saidasEntregas = 0;
+            if (respSaidas.ok) {
+                const linhasSaidas = await respSaidas.json();
+                if (Array.isArray(linhasSaidas)) {
+                    saidasEntregas = linhasSaidas.filter((item) => String(item.status_aprovacao || '').toLowerCase() !== 'pendente').reduce((acc, item) => acc + (Number(item.quantidade_entregue ?? item.quantidade ?? 0) || 0), 0);
+                }
+            }
+
+            let entradasMovs = 0;
+            let saidasMovs = 0;
+            if (respMovs.ok) {
+                const linhasMovs = await respMovs.json();
+                if (Array.isArray(linhasMovs)) {
+                    for (const item of linhasMovs) {
+                        const detalheRaw = String(item.detalhe || '');
+                        const detalhe = normalizarTextoBusca(detalheRaw);
+                        const tipo = normalizarTextoBusca(item.tipo);
+
+                        if (detalhe.includes('pendente') || tipo.includes('pendente') || tipo.includes('edicao') || tipo.includes('exclusao') || detalheRaw.includes('"depois"') || detalheRaw.includes('"antes"')) continue;
+
+                        if (tipo.includes('cadastro')) {
+                            const matchJson = detalheRaw.match(/Dados:\s*(\{[\s\S]*\})/);
+                            if (matchJson) {
+                                try {
+                                    const dadosCad = JSON.parse(matchJson[1]);
+                                    entradasMovs += Number(dadosCad.quantidade ?? 0) || 0;
+                                    continue;
+                                } catch (e) {}
                             }
+                            entradasMovs += Number(item.quantidade ?? item.qtd ?? 0) || 0;
+                            continue;
                         }
 
-                        let entradasMovs = 0;
-                        let saidasMovs = 0;
-                        if (respMovs.ok) {
-                            const linhasMovs = await respMovs.json();
-                            if (Array.isArray(linhasMovs)) {
-                                const norm = (v) => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
-                                for (const item of linhasMovs) {
-                                    const detalheRaw = String(item.detalhe || '');
-                                    const detalhe = norm(detalheRaw);
-                                    const tipo = norm(item.tipo);
+                        const ehEntrada = tipo.includes('entrada') || /^entrada\b/.test(detalhe);
+                        const ehSaida = tipo.includes('saida') || tipo.includes('retir') || tipo.includes('entrega') || tipo.includes('baixa') || /^saida\b/.test(detalhe);
+                        if (!ehEntrada && !ehSaida) continue;
 
-                                    if (
-                                        detalhe.includes('pendente') ||
-                                        tipo.includes('pendente') ||
-                                        tipo.includes('edicao') ||
-                                        tipo.includes('cadastro') ||
-                                        tipo.includes('exclusao') ||
-                                        detalheRaw.includes('"depois"') ||
-                                        detalheRaw.includes('"antes"')
-                                    ) {
-                                        continue;
-                                    }
+                        const mDoisPontos = detalhe.match(/:\s*(\d+)\b/);
+                        const mDireto = detalhe.match(/(?:entrada|saida|retirada|entrega|baixa)\s*(?:de|:|em)?\s*(\d+)\b/);
+                        const mSaldo = detalhe.match(/\(saldo[^)]*?(\d+)\s*->\s*(\d+)\)/);
 
-                                    const ehEntrada = tipo.includes('entrada') || /^entrada\b/.test(detalhe);
-                                    const ehSaida =
-                                        tipo.includes('saida') ||
-                                        tipo.includes('retir') ||
-                                        tipo.includes('entrega') ||
-                                        tipo.includes('baixa') ||
-                                        /^saida\b/.test(detalhe);
-
-                                    if (!ehEntrada && !ehSaida) continue;
-
-                                    const mDoisPontos = detalhe.match(/:\s*(\d+)\b/);
-                                    const mDireto = detalhe.match(/(?:entrada|saida|retirada|entrega|baixa)\s*(?:de|:|em)?\s*(\d+)\b/);
-                                    const mSaldo = detalhe.match(/\(saldo[^)]*?(\d+)\s*->\s*(\d+)\)/);
-
-                                    let qtdItem = 0;
-                                    if (mDoisPontos) {
-                                        qtdItem = Number(mDoisPontos[1]) || 0;
-                                    } else if (mDireto) {
-                                        qtdItem = Number(mDireto[1]) || 0;
-                                    } else if (Number(item.quantidade ?? item.qtd ?? 0) > 0) {
-                                        qtdItem = Number(item.quantidade ?? item.qtd) || 0;
-                                    } else if (mSaldo) {
-                                        const antes = Number(mSaldo[1]) || 0;
-                                        const depois = Number(mSaldo[2]) || 0;
-                                        qtdItem = ehSaida ? Math.max(0, antes - depois) : Math.max(0, depois - antes);
-                                    }
-
-                                    if (ehEntrada) entradasMovs += qtdItem;
-                                    else if (ehSaida) saidasMovs += qtdItem;
-                                }
-                            }
+                        let qtdItem = 0;
+                        if (mDoisPontos) {
+                            qtdItem = Number(mDoisPontos[1]) || 0;
+                        } else if (mDireto) {
+                            qtdItem = Number(mDireto[1]) || 0;
+                        } else if (Number(item.quantidade ?? item.qtd ?? 0) > 0) {
+                            qtdItem = Number(item.quantidade ?? item.qtd) || 0;
+                        } else if (mSaldo) {
+                            const antes = Number(mSaldo[1]) || 0;
+                            const depois = Number(mSaldo[2]) || 0;
+                            qtdItem = ehSaida ? Math.max(0, antes - depois) : Math.max(0, depois - antes);
                         }
 
-                        totalEntradasMes = entradasMovs;
-                        totalSaidasMes = Math.max(saidasEntregas, saidasMovs);
-                        if (Array.isArray(ultimaLista) && ultimaLista.length) {
-                            atualizarCardsResumo(ultimaLista);
-                        }
-
-                    } catch (err) {
-                        console.error('Erro ao atualizar saídas do mês nos cards:', err);
+                        if (ehEntrada) entradasMovs += qtdItem;
+                        else if (ehSaida) saidasMovs += qtdItem;
                     }
                 }
-                desenhar();
-            } catch (e) {
-                console.error('Erro na requisição ao buscar produtos:', e);
             }
-        };
-    })();
+
+            totalEntradasMes = entradasMovs;
+            totalSaidasMes = Math.max(saidasEntregas, saidasMovs);
+            atualizarCardsResumo(ultimaLista);
+        } catch (err) {
+            console.error('Erro ao atualizar totais do mês nos cards:', err);
+        }
+    }
+
+    buscarProdutos = async function (forcarBanco = true) {
+        try {
+            const termo = inputBusca ? normalizarTextoBusca(inputBusca.value).replace(/^#/, '') : '';
+            const statusSel = filtroBusca ? filtroBusca.value : 'todosItens';
+            const temFiltroAtivo = Boolean(termo) || statusSel !== 'todosItens';
+
+            if (forcarBanco || temFiltroAtivo || !produtosCache.length) {
+                const headers = montarHeadersSupabase();
+                const urlProdutos = temFiltroAtivo
+                    ? `${SUPABASE_URL}/rest/v1/produtos?select=*&order=id.desc`
+                    : `${SUPABASE_URL}/rest/v1/produtos?select=*&order=id.desc&limit=${LIMITE_ULTIMOS_30}`;
+
+                const [resProd, resLotes] = await Promise.all([
+                    fetch(urlProdutos, { method: 'GET', headers }),
+                    fetch(`${SUPABASE_URL}/rest/v1/lotes_produto?select=*&order=id.desc`, { method: 'GET', headers })
+                ]);
+
+                if (!resProd.ok) return console.error('Erro ao buscar produtos:', resProd.status, await resProd.text());
+                const todos = await resProd.json();
+                const linhasLotesRaw = resLotes.ok ? await resLotes.json() : [];
+                const linhasLotes = Array.isArray(linhasLotesRaw) ? linhasLotesRaw.filter((l) => Number(l.quantidade_atual ?? l.quantidade ?? 0) > 0) : [];
+
+                lotesPorProdutoCache = montarMapaLotesTabela(linhasLotes);
+                produtosCache = enriquecerProdutosComLotes(Array.isArray(todos) ? todos : [], lotesPorProdutoCache);
+            }
+
+            let listaFiltrada = [...produtosCache];
+
+            if (termo) {
+                listaFiltrada = listaFiltrada.filter((item) => {
+                    const nome = normalizarTextoBusca(item.produto);
+                    const pat = normalizarTextoBusca(item.patrimonio);
+                    const idStr = normalizarTextoBusca(item.id);
+                    const cat = normalizarTextoBusca(item.categoria);
+                    const loc = normalizarTextoBusca(item.localizacao);
+                    return nome.includes(termo) || pat.includes(termo) || idStr.includes(termo) || cat.includes(termo) || loc.includes(termo);
+                });
+            }
+
+            if (statusSel === 'estoqueBaixo' || statusSel === 'estoqueNormal') {
+                listaFiltrada = listaFiltrada.filter((item) => {
+                    const qtd = Number(item.quantidade ?? 0);
+                    const min = Number(item.estoque_minimo ?? 30);
+                    const st = String(item.status || 'ativo').toLowerCase().trim();
+                    const isComprar = qtd <= 0 || st === 'inativo' || st === 'comprar';
+                    return !isComprar && (statusSel === 'estoqueBaixo' ? qtd <= min : qtd > min);
+                });
+            }
+
+            ultimaLista = listaFiltrada;
+            limiteTabela = temFiltroAtivo ? Math.max(LIMITE_ULTIMOS_30, listaFiltrada.length) : LIMITE_ULTIMOS_30;
+            desenhar();
+
+            if (forcarBanco && !temFiltroAtivo) {
+                await atualizarTotaisMesCards();
+            }
+        } catch (e) {
+            console.error('Erro na requisição ao buscar produtos:', e);
+        }
+    };
 
     let timerFiltro;
     if (inputBusca) {
         inputBusca.addEventListener('input', () => {
             clearTimeout(timerFiltro);
-            timerFiltro = setTimeout(() => buscarProdutos(false), 250);
+            timerFiltro = setTimeout(() => buscarProdutos(true), 300);
         });
     }
-    if (filtroBusca) filtroBusca.addEventListener('change', () => buscarProdutos(false));
+    if (filtroBusca) {
+        filtroBusca.addEventListener('change', () => buscarProdutos(true));
+    }
+
     buscarProdutos();
     return { buscarProdutos };
 }
