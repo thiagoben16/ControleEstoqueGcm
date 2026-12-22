@@ -1,7 +1,21 @@
 let idProdutoEditando = null;
+
+function obterTokenValidoProdutos() {
+    const rawToken = localStorage.getItem('tokenEstoque') || (typeof token !== 'undefined' ? token : '');
+    if (rawToken && rawToken !== 'null' && rawToken !== 'undefined' && rawToken.split('.').length === 3) {
+        try {
+            const payload = JSON.parse(atob(rawToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+            if (!payload.exp || (payload.exp * 1000) > Date.now()) {
+                return rawToken;
+            }
+        } catch (_) {}
+    }
+    return SUPABASE_KEY;
+}
+
 function iniciarAcoesEditarExcluir(atualizarTabelaCallback) {
     function pegarHeadersAuth() {
-        const authToken = localStorage.getItem('tokenEstoque') || token || SUPABASE_KEY;
+        const authToken = obterTokenValidoProdutos();
         return {
             'Content-Type': 'application/json',
             'apikey': SUPABASE_KEY,
@@ -10,15 +24,19 @@ function iniciarAcoesEditarExcluir(atualizarTabelaCallback) {
         };
     }
 
-    function preencherFormularioParaEdicao(item) {
+    async function preencherFormularioParaEdicao(item) {
         if (!formularioCadastro || !secaoCadastro) return;
 
         idProdutoEditando = item.id;
+        delete formularioCadastro.dataset.modo;
 
         const camposForm = formularioCadastro.querySelectorAll('.linha-dupla, .linha-dupla-selecao');
         camposForm.forEach((campo) => {
             campo.style.display = campo.querySelector('#unidadeSelect') ? 'none' : 'flex';
         });
+
+        const blocoLoteCad = document.getElementById('lote-cadastro-bloco');
+        if (blocoLoteCad) blocoLoteCad.style.display = 'flex';
 
         if (document.getElementById('produto')) document.getElementById('produto').value = item.produto || '';
         if (document.getElementById('quantidade')) document.getElementById('quantidade').value = item.quantidade ?? 0;
@@ -30,13 +48,48 @@ function iniciarAcoesEditarExcluir(atualizarTabelaCallback) {
         if (document.getElementById('un-medida')) document.getElementById('un-medida').value = item.un_medida || '';
         if (document.getElementById('localizacao')) document.getElementById('localizacao').value = item.localizacao || '';
         if (document.getElementById('validade')) document.getElementById('validade').value = item.validade || '';
-        if (document.getElementById('numero-lote-mov')) document.getElementById('numero-lote-mov').value = item.numero_lote || '';
         if (document.getElementById('status')) document.getElementById('status').value = item.status || 'ativo';
+
+        const campoLoteCad = document.getElementById('numero-lote-cadastro');
+        if (campoLoteCad) {
+            campoLoteCad.value = item.numero_lote || '';
+            delete campoLoteCad.dataset.loteIdEditando;
+
+            if (item.id) {
+                try {
+                    const respLote = await fetch(
+                        `${SUPABASE_URL}/rest/v1/lotes_produto?select=id,numero_lote,quantidade_atual&produto_id=eq.${encodeURIComponent(String(item.id))}&order=quantidade_atual.desc,id.desc&limit=1`,
+                        { headers: pegarHeadersAuth() }
+                    );
+                    if (respLote.ok) {
+                        const lotes = await respLote.json();
+                        if (Array.isArray(lotes) && lotes[0]) {
+                            campoLoteCad.dataset.loteIdEditando = String(lotes[0].id);
+                            if (lotes[0].numero_lote) {
+                                campoLoteCad.value = lotes[0].numero_lote;
+                            }
+                        }
+                    }
+                } catch (_) {}
+            }
+        }
 
         const tituloForm = secaoCadastro.querySelector('h3');
         if (tituloForm) tituloForm.textContent = `Editar Produto #${item.id}`;
 
-        const btnSubmit = document.getElementById('cadastrarForm');
+        let btnSubmit = document.getElementById('cadastrarForm');
+        if (!btnSubmit) {
+            const divBotao = document.createElement('div');
+            divBotao.className = 'cadastrar-btn';
+            divBotao.innerHTML = '<button id="cadastrarForm" type="submit">Salvar Alterações</button>';
+            const divLimpar = formularioCadastro.querySelector('#limparForm')?.closest('.cadastrar-btn');
+            if (divLimpar) {
+                divLimpar.insertAdjacentElement('beforebegin', divBotao);
+            } else {
+                formularioCadastro.appendChild(divBotao);
+            }
+            btnSubmit = document.getElementById('cadastrarForm');
+        }
         if (btnSubmit) {
             btnSubmit.style.display = '';
             btnSubmit.textContent = 'Salvar Alterações';
@@ -63,6 +116,11 @@ function iniciarAcoesEditarExcluir(atualizarTabelaCallback) {
     function resetarModoEdicao() {
         idProdutoEditando = null;
         if (formularioCadastro) formularioCadastro.reset();
+        const campoLoteCad = document.getElementById('numero-lote-cadastro');
+        if (campoLoteCad) {
+            campoLoteCad.value = '';
+            delete campoLoteCad.dataset.loteIdEditando;
+        }
         const tituloForm = secaoCadastro ? secaoCadastro.querySelector('h3') : null;
         if (tituloForm) tituloForm.textContent = 'Cadastro de produtos';
         const btnSubmit = document.getElementById('cadastrarForm');
@@ -103,6 +161,14 @@ function iniciarAcoesEditarExcluir(atualizarTabelaCallback) {
             if (!produtoExcluido) {
                 throw new Error('A consulta foi realizada, mas nenhum produto foi encontrado com esse ID. Nenhum produto foi excluído.');
             }
+
+            await fetch(
+                `${SUPABASE_URL}/rest/v1/lotes_produto?produto_id=eq.${encodeURIComponent(id)}`,
+                {
+                    method: 'DELETE',
+                    headers: pegarHeadersAuth()
+                }
+            ).catch(() => {});
 
             const resposta = await fetch(
                 `${SUPABASE_URL}/rest/v1/produtos?id=eq.${encodeURIComponent(id)}`,
@@ -147,7 +213,7 @@ function iniciarAcoesEditarExcluir(atualizarTabelaCallback) {
             if (btnEditar) {
                 const id = btnEditar.dataset.id;
                 const item = listaProdutos.find((p) => String(p.id) === String(id));
-                if (item) preencherFormularioParaEdicao(item);
+                if (item) await preencherFormularioParaEdicao(item);
             }
 
             if (btnExcluir) {
@@ -194,17 +260,21 @@ function normalizarValidadeParaLote(validadeBruta) {
 }
 
 async function enviandoFormulario(form) {
-    const authToken = localStorage.getItem('tokenEstoque') || token || SUPABASE_KEY;
+    const authToken = obterTokenValidoProdutos();
     if (!form) return;
 
-    if (!document.getElementById('lote-cadastro-bloco') && !document.getElementById('numero-lote-mov')) {
+    if (!document.getElementById('lote-cadastro-bloco')) {
         const blocoLoteCad = document.createElement('div');
         blocoLoteCad.id = 'lote-cadastro-bloco';
         blocoLoteCad.className = 'linha-dupla';
-        blocoLoteCad.innerHTML = '<div><label for="numero-lote-mov">Número do lote</label><input type="text" id="numero-lote-mov" list="lista-lotes-existentes" placeholder="Digite ou escolha um lote"></div>';
-        const datalistLotes = document.createElement('datalist');
-        datalistLotes.id = 'lista-lotes-existentes';
-        document.body.appendChild(datalistLotes);
+        blocoLoteCad.innerHTML = '<div><label for="numero-lote-cadastro">Número do lote</label><input type="text" id="numero-lote-cadastro" list="lista-lotes-existentes" placeholder="Digite ou escolha um lote"></div>';
+
+        let datalistLotes = document.getElementById('lista-lotes-existentes');
+        if (!datalistLotes) {
+            datalistLotes = document.createElement('datalist');
+            datalistLotes.id = 'lista-lotes-existentes';
+            document.body.appendChild(datalistLotes);
+        }
 
         const ancorar = document.getElementById('validade')?.closest('.linha-dupla, .linha-dupla-selecao') || form.lastElementChild;
         if (ancorar) {
@@ -228,8 +298,14 @@ async function enviandoFormulario(form) {
     form.addEventListener('submit', async (e) => {
         e.preventDefault();
 
+        const modoAtual = form.dataset.modo || '';
+        if (modoAtual === 'entrada' || modoAtual === 'saida') {
+            return;
+        }
+
+        const campoLoteCad = document.getElementById('numero-lote-cadastro');
         const loteInputValor = (
-            document.getElementById('numero-lote-mov')?.value ||
+            campoLoteCad?.value ||
             document.getElementById('numero_lote')?.value ||
             ''
         ).trim() || null;
@@ -248,13 +324,13 @@ async function enviandoFormulario(form) {
             status: document.getElementById('status').value || 'ativo'
         };
 
-        const authTokenSubmit = localStorage.getItem('tokenEstoque') || token || SUPABASE_KEY;
+        const authTokenSubmit = obterTokenValidoProdutos();
         const idEditando = acoesEditarExcluir ? acoesEditarExcluir.getIdEditando() : null;
 
         try {
             if (idEditando) {
                 const respostaAnterior = await fetch(
-                    `${SUPABASE_URL}/rest/v1/produtos?select=*&id=eq.${idEditando}`,
+                    `${SUPABASE_URL}/rest/v1/produtos?select=*&id=eq.${encodeURIComponent(idEditando)}`,
                     {
                         headers: {
                             apikey: SUPABASE_KEY,
@@ -269,13 +345,16 @@ async function enviandoFormulario(form) {
 
                 const dadosAnteriores = await respostaAnterior.json();
                 const produtoAnterior = dadosAnteriores[0];
-                console.log('ID DO PRODUTO EM EDIÇÃO:', idEditando);
-                console.log('RESPOSTA DA BUSCA:', dadosAnteriores);
-                console.log('PRODUTO ANTERIOR:', produtoAnterior);
 
                 if (!produtoAnterior) {
                     throw new Error('Produto não encontrado para edição.');
                 }
+
+                const payloadPatchProduto = { ...dadosProduto };
+                if (Object.prototype.hasOwnProperty.call(produtoAnterior, 'numero_lote')) {
+                    payloadPatchProduto.numero_lote = loteInputValor;
+                }
+
                 const respostaPatch = await fetch(`${SUPABASE_URL}/rest/v1/produtos?id=eq.${encodeURIComponent(idEditando)}`, {
                     method: 'PATCH',
                     headers: {
@@ -284,17 +363,68 @@ async function enviandoFormulario(form) {
                         'Authorization': `Bearer ${authTokenSubmit}`,
                         'Prefer': 'return=representation'
                     },
-                    body: JSON.stringify(dadosProduto)
+                    body: JSON.stringify(payloadPatchProduto)
                 });
 
                 if (!respostaPatch.ok) {
                     const erroPatch = await respostaPatch.text();
                     console.error('Erro ao atualizar produto:', respostaPatch.status, erroPatch);
+                    alert('Erro ao salvar alterações do produto.');
                     return;
                 }
 
-                if (loteInputValor) {
-                    const qtdLote = Number(dadosProduto.quantidade ?? 0);
+                const headersLote = {
+                    'Content-Type': 'application/json',
+                    'apikey': SUPABASE_KEY,
+                    'Authorization': `Bearer ${authTokenSubmit}`,
+                    'Prefer': 'return=representation'
+                };
+
+                const qtdLote = Number(dadosProduto.quantidade ?? 0);
+                const respTodosLotesProd = await fetch(
+                    `${SUPABASE_URL}/rest/v1/lotes_produto?select=id,numero_lote,quantidade_atual&produto_id=eq.${encodeURIComponent(String(idEditando))}&order=id.desc`,
+                    { headers: headersLote }
+                );
+                const todosLotesProd = respTodosLotesProd.ok ? await respTodosLotesProd.json() : [];
+
+                if (Array.isArray(todosLotesProd) && todosLotesProd.length > 0) {
+                    const loteIdAlvo = campoLoteCad?.dataset?.loteIdEditando;
+                    const lotePrincipal = (loteIdAlvo && todosLotesProd.find((l) => String(l.id) === String(loteIdAlvo))) || todosLotesProd[0];
+
+                    const respPatchLote = await fetch(
+                        `${SUPABASE_URL}/rest/v1/lotes_produto?id=eq.${encodeURIComponent(lotePrincipal.id)}`,
+                        {
+                            method: 'PATCH',
+                            headers: headersLote,
+                            body: JSON.stringify({
+                                numero_lote: loteInputValor,
+                                codigo_barras: dadosProduto.codigo_barras || null,
+                                validade: normalizarValidadeParaLote(dadosProduto.validade),
+                                sei: dadosProduto.sei || null,
+                                empenho: dadosProduto.empenho || null,
+                                quantidade_atual: qtdLote
+                            })
+                        }
+                    );
+
+                    if (!respPatchLote.ok) {
+                        const txtErroLote = await respPatchLote.text();
+                        console.error('Erro ao atualizar lote:', respPatchLote.status, txtErroLote);
+                        alert(`Aviso: o produto foi salvo, mas não foi possível atualizar o lote (${respPatchLote.status}).`);
+                    }
+
+                    const outrosLotes = todosLotesProd.filter((l) => String(l.id) !== String(lotePrincipal.id) && Number(l.quantidade_atual ?? 0) > 0);
+                    for (const outro of outrosLotes) {
+                        await fetch(
+                            `${SUPABASE_URL}/rest/v1/lotes_produto?id=eq.${encodeURIComponent(outro.id)}`,
+                            {
+                                method: 'PATCH',
+                                headers: headersLote,
+                                body: JSON.stringify({ quantidade_atual: 0 })
+                            }
+                        ).catch(() => {});
+                    }
+                } else if (loteInputValor) {
                     const payloadLoteEdit = {
                         produto_id: formatarProdutoIdLote(idEditando),
                         codigo_barras: dadosProduto.codigo_barras || null,
@@ -307,12 +437,7 @@ async function enviandoFormulario(form) {
                     };
                     const respLoteEdit = await fetch(`${SUPABASE_URL}/rest/v1/lotes_produto`, {
                         method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            'apikey': SUPABASE_KEY,
-                            'Authorization': `Bearer ${authTokenSubmit}`,
-                            'Prefer': 'return=representation'
-                        },
+                        headers: headersLote,
                         body: JSON.stringify(payloadLoteEdit)
                     });
                     if (!respLoteEdit.ok) {
@@ -338,7 +463,9 @@ async function enviandoFormulario(form) {
                 if (secaoCadastro) {
                     secaoCadastro.style.display = 'none';
                 }
-                await buscarProdutos();
+                if (typeof buscarProdutos === 'function') {
+                    await buscarProdutos(true);
+                }
                 return;
             }
 
@@ -391,8 +518,6 @@ async function enviandoFormulario(form) {
             }
 
             const salvo = await resposta.json();
-            console.log(salvo, "cadastrado com sucesso!");
-
             const produtoCriado = Array.isArray(salvo) ? salvo.at(0) : salvo;
             const loteCadastroValor = loteInputValor || '';
             const qtdInicialLote = Number(novoProduto.quantidade ?? 0);
@@ -438,7 +563,7 @@ async function enviandoFormulario(form) {
                 secaoCadastro.style.display = 'none';
             }
             if (typeof buscarProdutos === 'function') {
-                await buscarProdutos();
+                await buscarProdutos(true);
             }
         } catch (err) {
             console.error("Erro na requisição: ", err);

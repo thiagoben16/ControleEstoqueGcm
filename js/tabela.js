@@ -1,5 +1,18 @@
 let resumoGeralBanco = null;
 
+function obterTokenValidoTabela() {
+    const rawToken = localStorage.getItem('tokenEstoque') || (typeof token !== 'undefined' ? token : '');
+    if (rawToken && rawToken !== 'null' && rawToken !== 'undefined' && rawToken.split('.').length === 3) {
+        try {
+            const payload = JSON.parse(atob(rawToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+            if (!payload.exp || (payload.exp * 1000) > Date.now()) {
+                return rawToken;
+            }
+        } catch (_) {}
+    }
+    return SUPABASE_KEY;
+}
+
 function normalizarTextoBusca(texto) {
     return String(texto || '')
         .normalize('NFD')
@@ -75,7 +88,7 @@ function iniciarTabelaProdutos() {
         return {
             'Content-Type': 'application/json',
             'apikey': SUPABASE_KEY,
-            'Authorization': `Bearer ${localStorage.getItem('tokenEstoque') || token || SUPABASE_KEY}`
+            'Authorization': `Bearer ${obterTokenValidoTabela()}`
         };
     }
 
@@ -101,6 +114,74 @@ function iniciarTabelaProdutos() {
         const data = new Date(ano, mes - 1, dia);
         data.setHours(0, 0, 0, 0);
         return isNaN(data.getTime()) ? null : data.getTime();
+    }
+
+    async function sincronizarSaldosLotesNoBanco(listaProdutos, todosLotesRaw) {
+        if (!Array.isArray(listaProdutos) || !Array.isArray(todosLotesRaw)) return false;
+
+        const headersPatch = {
+            ...montarHeadersSupabase(),
+            'Prefer': 'return=minimal'
+        };
+
+        const lotesPorProd = new Map();
+        todosLotesRaw.forEach((l) => {
+            const pid = String(l.produto_id ?? '').trim();
+            if (!pid) return;
+            if (!lotesPorProd.has(pid)) lotesPorProd.set(pid, []);
+            lotesPorProd.get(pid).push(l);
+        });
+
+        let houveAlteracao = false;
+
+        for (const prod of listaProdutos) {
+            const pid = String(prod.id ?? '').trim();
+            if (!pid) continue;
+            const qtdRealBanco = Math.max(0, Number(prod.quantidade ?? 0));
+            const lotesDoProd = lotesPorProd.get(pid) || [];
+            if (lotesDoProd.length === 0) continue;
+
+            const lotesAtivos = lotesDoProd.filter((l) => Number(l.quantidade_atual ?? 0) > 0);
+            const somaAtivos = lotesAtivos.reduce((acc, l) => acc + Number(l.quantidade_atual ?? 0), 0);
+
+            if (qtdRealBanco === 0 && somaAtivos > 0) {
+                for (const l of lotesAtivos) {
+                    const r = await fetch(`${SUPABASE_URL}/rest/v1/lotes_produto?id=eq.${encodeURIComponent(l.id)}`, {
+                        method: 'PATCH',
+                        headers: headersPatch,
+                        body: JSON.stringify({ quantidade_atual: 0 })
+                    });
+                    if (r.ok) {
+                        l.quantidade_atual = 0;
+                        houveAlteracao = true;
+                    }
+                }
+            } else if (qtdRealBanco > 0 && lotesAtivos.length === 1 && somaAtivos !== qtdRealBanco) {
+                const unico = lotesAtivos[0];
+                const r = await fetch(`${SUPABASE_URL}/rest/v1/lotes_produto?id=eq.${encodeURIComponent(unico.id)}`, {
+                    method: 'PATCH',
+                    headers: headersPatch,
+                    body: JSON.stringify({ quantidade_atual: qtdRealBanco })
+                });
+                if (r.ok) {
+                    unico.quantidade_atual = qtdRealBanco;
+                    houveAlteracao = true;
+                }
+            } else if (qtdRealBanco > 0 && lotesAtivos.length === 0 && lotesDoProd.length > 0) {
+                const maisRecente = [...lotesDoProd].sort((a, b) => Number(b.id ?? 0) - Number(a.id ?? 0))[0];
+                const r = await fetch(`${SUPABASE_URL}/rest/v1/lotes_produto?id=eq.${encodeURIComponent(maisRecente.id)}`, {
+                    method: 'PATCH',
+                    headers: headersPatch,
+                    body: JSON.stringify({ quantidade_atual: qtdRealBanco })
+                });
+                if (r.ok) {
+                    maisRecente.quantidade_atual = qtdRealBanco;
+                    houveAlteracao = true;
+                }
+            }
+        }
+
+        return houveAlteracao;
     }
 
     function montarRotuloLoteTabela(lote) {
@@ -203,7 +284,7 @@ function iniciarTabelaProdutos() {
             fragment.appendChild(tr);
         });
         tabelaCorpo.appendChild(fragment);
-        if (totalRegistros) totalRegistros.textContent = `Exibindo ${listaAtualRenderizada.length} registros`;
+        if (totalRegistros) totalRegistros.textContent = `Exibindo ${listaAtualRenderizada.length} de ${ultimaLista.length} registros`;
         atualizarCardsResumo(listaAtualRenderizada);
         if (acoesEditarExcluir) acoesEditarExcluir.configurarAcoesTabela(listaAtualRenderizada);
     }
@@ -251,9 +332,7 @@ function iniciarTabelaProdutos() {
                     estoqueBaixo: produtosCompletos.filter((item) => {
                         const qtd = Number(item.quantidade ?? 0);
                         const minimo = Number(item.estoque_minimo ?? 30);
-                        const statusNorm = String(item.status || 'ativo').toLowerCase().trim();
-                        const isComprar = qtd <= 0 || statusNorm === 'inativo' || statusNorm === 'comprar';
-                        return !isComprar && qtd <= minimo;
+                        return qtd <= minimo;
                     }).length,
                     totalVencidos: produtosCompletos.filter((item) => verificarProdutoVencido(item.validade_lote_ativa ?? item.validade)).length
                 };
@@ -337,9 +416,7 @@ function iniciarTabelaProdutos() {
 
             if (forcarBanco || temFiltroAtivo || !produtosCache.length) {
                 const headers = montarHeadersSupabase();
-                const urlProdutos = temFiltroAtivo
-                    ? `${SUPABASE_URL}/rest/v1/produtos?select=*&order=id.desc`
-                    : `${SUPABASE_URL}/rest/v1/produtos?select=*&order=id.desc&limit=${LIMITE_ULTIMOS_30}`;
+                const urlProdutos = `${SUPABASE_URL}/rest/v1/produtos?select=*&order=id.desc`;
 
                 const [resProd, resLotes] = await Promise.all([
                     fetch(urlProdutos, { method: 'GET', headers }),
@@ -349,6 +426,11 @@ function iniciarTabelaProdutos() {
                 if (!resProd.ok) return console.error('Erro ao buscar produtos:', resProd.status, await resProd.text());
                 const todos = await resProd.json();
                 const linhasLotesRaw = resLotes.ok ? await resLotes.json() : [];
+
+                if (forcarBanco && Array.isArray(todos) && Array.isArray(linhasLotesRaw)) {
+                    await sincronizarSaldosLotesNoBanco(todos, linhasLotesRaw);
+                }
+
                 const linhasLotes = Array.isArray(linhasLotesRaw) ? linhasLotesRaw.filter((l) => Number(l.quantidade_atual ?? l.quantidade ?? 0) > 0) : [];
 
                 lotesPorProdutoCache = montarMapaLotesTabela(linhasLotes);
@@ -372,9 +454,7 @@ function iniciarTabelaProdutos() {
                 listaFiltrada = listaFiltrada.filter((item) => {
                     const qtd = Number(item.quantidade ?? 0);
                     const min = Number(item.estoque_minimo ?? 30);
-                    const st = String(item.status || 'ativo').toLowerCase().trim();
-                    const isComprar = qtd <= 0 || st === 'inativo' || st === 'comprar';
-                    return !isComprar && (statusSel === 'estoqueBaixo' ? qtd <= min : qtd > min);
+                    return statusSel === 'estoqueBaixo' ? qtd <= min : qtd > min;
                 });
             }
 
@@ -394,11 +474,11 @@ function iniciarTabelaProdutos() {
     if (inputBusca) {
         inputBusca.addEventListener('input', () => {
             clearTimeout(timerFiltro);
-            timerFiltro = setTimeout(() => buscarProdutos(true), 300);
+            timerFiltro = setTimeout(() => buscarProdutos(false), 300);
         });
     }
     if (filtroBusca) {
-        filtroBusca.addEventListener('change', () => buscarProdutos(true));
+        filtroBusca.addEventListener('change', () => buscarProdutos(false));
     }
 
     buscarProdutos();

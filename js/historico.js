@@ -8,14 +8,59 @@ function obterNomeUsuarioAtual() {
     return nomeAtual || 'Usuário não identificado';
 }
 
+function obterTokenValidoSupabase() {
+    const rawToken = localStorage.getItem('tokenEstoque') || (typeof token !== 'undefined' ? token : '');
+    return (rawToken && rawToken !== 'null' && rawToken !== 'undefined' && rawToken.split('.').length === 3)
+        ? rawToken
+        : SUPABASE_KEY;
+}
+
+if (typeof registrarHistoricoEstoque !== 'function') {
+    registrarHistoricoEstoque = async function (tipo, detalhe, quantidade = null) {
+        try {
+            const authToken = obterTokenValidoSupabase();
+            const usuarioAtual = obterNomeUsuarioAtual();
+            const payload = {
+                tipo: tipo || 'Movimentação',
+                detalhe: detalhe || '',
+                usuario: usuarioAtual
+            };
+            if (quantidade !== null && quantidade !== undefined && !isNaN(Number(quantidade))) {
+                payload.quantidade = Number(quantidade);
+            }
+
+            const resp = await fetch(`${SUPABASE_URL}/rest/v1/movimentacoes_estoque`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'apikey': SUPABASE_KEY,
+                    'Authorization': `Bearer ${authToken}`,
+                    'Prefer': 'return=representation'
+                },
+                body: JSON.stringify(payload)
+            });
+
+            if (!resp.ok) {
+                console.error('Erro POST movimentacoes_estoque:', resp.status, await resp.text());
+                return false;
+            }
+
+            if (typeof renderizarHistoricoEstoque === 'function') {
+                await renderizarHistoricoEstoque();
+            }
+            return true;
+        } catch (err) {
+            console.error('Erro ao registrar histórico:', err);
+            return false;
+        }
+    };
+}
+
 async function renderizarHistoricoEstoque() {
     const listaEl = document.getElementById('lista-historico-estoque');
     if (!listaEl) return;
 
-    const rawToken = localStorage.getItem('tokenEstoque') || token;
-    const authToken = (rawToken && rawToken !== 'null' && rawToken !== 'undefined' && rawToken.split('.').length === 3)
-        ? rawToken
-        : SUPABASE_KEY;
+    const authToken = obterTokenValidoSupabase();
 
     try {
         const resposta = await fetch(
@@ -43,7 +88,7 @@ async function renderizarHistoricoEstoque() {
 
         listaEl.innerHTML = historico.map((reg) => {
             const dataHora = reg.created_at ? new Date(reg.created_at).toLocaleString('pt-BR') : '-';
-            const nomeUsuario = reg.usuario || 'Usuário não identificado';
+            const nomeUsuario = reg.usuario || reg.responsavel || 'Usuário não identificado';
             const acao = reg.tipo ? reg.tipo.toUpperCase() : 'MOVIMENTAÇÃO';
             return `
                 <li class="historico-item">
