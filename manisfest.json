@@ -1,0 +1,22 @@
+{
+  "name": "Sistema de Gestão de Estoque",
+  "short_name": "Estoque",
+  "description": "Controle de estoque, lotes, validade e requisições",
+  "start_url": "/login.html",
+  "display": "standalone",
+  "background_color": "#f4f6f9",
+  "theme_color": "#1e3a8a",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/icons/icon-192.jpg",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/icons/icon-512.jpg",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}
