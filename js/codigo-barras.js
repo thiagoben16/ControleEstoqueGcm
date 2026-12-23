@@ -8,87 +8,10 @@ function iniciarLeitorCodigoBarras() {
 
     if (!formAlvo) return;
 
-    const limpar = (v) => String(v || '').replace(/[\r\n\t]+/g, '').trim();
+    const limpar = (v) => String(v || '').replace(/[\r\n\t\s]+/g, '').trim();
     const normalizar = (v) => limpar(v).replace(/^0+/, '');
     const fila = new Map();
     const lotesDisponiveisCache = new Map();
-
-    // === SCANNER DE CÂMERA CRIADO DINAMICAMENTE ===
-    const montarScannerCameraDinamico = () => {
-        const inputCodigo = document.getElementById('codigo-barras');
-        if (!inputCodigo || document.getElementById('btn-abrir-camera')) return;
-
-        let html5QrCode = null;
-        let cameraAtiva = false;
-
-        const btnCamera = document.createElement('button');
-        btnCamera.type = 'button';
-        btnCamera.id = 'btn-abrir-camera';
-        btnCamera.textContent = '📷 Ler com Câmera';
-        btnCamera.style.cssText = 'margin-top:6px;padding:7px 12px;border:1px solid #202b3a;border-radius:6px;background:#202b3a;color:#fff;font-size:12px;font-weight:700;cursor:pointer;width:fit-content;';
-
-        const boxCamera = document.createElement('div');
-        boxCamera.id = 'leitor-camera';
-        boxCamera.style.cssText = 'display:none;width:100%;max-width:400px;margin-top:8px;border:2px solid #202b3a;border-radius:8px;overflow:hidden;background:#000;';
-
-        const fecharCamera = async () => {
-            if (html5QrCode && cameraAtiva) {
-                try {
-                    await html5QrCode.stop();
-                    html5QrCode.clear();
-                } catch (_) {}
-            }
-            cameraAtiva = false;
-            boxCamera.style.display = 'none';
-            btnCamera.textContent = '📷 Ler com Câmera';
-        };
-
-        btnCamera.addEventListener('click', async () => {
-            if (cameraAtiva) {
-                await fecharCamera();
-                return;
-            }
-            if (typeof Html5Qrcode === 'undefined') {
-                alert('Biblioteca da câmera ainda não carregou. Verifique se o script html5-qrcode foi incluído no index.html.');
-                return;
-            }
-
-            boxCamera.style.display = 'block';
-            btnCamera.textContent = '❌ Fechar Câmera';
-            html5QrCode = new Html5Qrcode('leitor-camera');
-
-            try {
-                await html5QrCode.start(
-                    { facingMode: 'environment' },
-                    { fps: 10, qrbox: { width: 250, height: 140 } },
-                    async (codigoLido) => {
-                        await fecharCamera();
-                        inputCodigo.value = limpar(codigoLido);
-                        inputCodigo.dispatchEvent(new KeyboardEvent('keydown', {
-                            key: 'Enter',
-                            code: 'Enter',
-                            keyCode: 13,
-                            which: 13,
-                            bubbles: true,
-                            cancelable: true
-                        }));
-                    }
-                );
-                cameraAtiva = true;
-            } catch (err) {
-                await fecharCamera();
-                alert('Não foi possível abrir a câmera: ' + (err?.message || err));
-            }
-        });
-
-        document.getElementById('fecharForm')?.addEventListener('click', fecharCamera);
-        formAlvo.addEventListener('reset', fecharCamera);
-
-        inputCodigo.insertAdjacentElement('afterend', boxCamera);
-        inputCodigo.insertAdjacentElement('afterend', btnCamera);
-    };
-
-    montarScannerCameraDinamico();
 
     const obterContainerModal = () => formAlvo.closest('.container-cadastro-produto') || formAlvo;
 
@@ -713,17 +636,17 @@ function iniciarLeitorCodigoBarras() {
         }
     });
 
-    document.addEventListener('keydown', async (e) => {
-        const inputCodigo = e.target;
-        if (!inputCodigo || inputCodigo.id !== 'codigo-barras' || e.key !== 'Enter') return;
-        e.preventDefault();
-        e.stopPropagation();
-        const codigo = limpar(inputCodigo.value);
+    async function processarCodigoBarras(codigoBruto) {
+        const inputCodigo = document.getElementById('codigo-barras');
+        const codigo = limpar(codigoBruto);
         if (!codigo) return;
+        if (inputCodigo) inputCodigo.value = codigo;
+
         const inputProduto = document.getElementById('produto');
         const inputQtd = document.getElementById('quantidade');
         const filtro = montarFiltroCodigo(codigo);
         const authToken = localStorage.getItem('tokenEstoque') || SUPABASE_KEY;
+
         try {
             let encontrado = null;
             let loteBipado = null;
@@ -763,9 +686,10 @@ function iniciarLeitorCodigoBarras() {
 
             if (!encontrado) {
                 alert(`Nenhum produto cadastrado com o código "${codigo}".`);
-                inputCodigo.select();
+                inputCodigo?.select();
                 return;
             }
+
             const disponivel = Number(encontrado.quantidade) || 0;
             const numLoteBipe = limpar(loteBipado?.numero_lote || campoLoteEl.value || encontrado.numero_lote || '');
             const loteIdBipe = loteBipado?.id ? String(loteBipado.id) : '';
@@ -779,14 +703,14 @@ function iniciarLeitorCodigoBarras() {
             }
             if (ehSaida() && disponivel <= 0) {
                 alert(`"${encontrado.produto}" está sem estoque.`);
-                inputCodigo.select();
+                inputCodigo?.select();
                 return;
             }
             if (ehMov() && fila.has(chave)) {
                 const item = fila.get(chave);
                 if (ehSaida() && (item.qtd + 1 > item.estoque || item.qtd + 1 > item.maxLote)) {
                     alert(`Estoque disponível: ${item.loteId ? item.maxLote : item.estoque}.`);
-                    inputCodigo.select();
+                    inputCodigo?.select();
                     return;
                 }
                 item.qtd += 1;
@@ -795,8 +719,10 @@ function iniciarLeitorCodigoBarras() {
                 if (inputProduto) inputProduto.value = item.produto;
                 if (inputQtd) inputQtd.value = String(item.qtd);
                 renderFila();
-                inputCodigo.value = '';
-                inputCodigo.focus();
+                if (inputCodigo) {
+                    inputCodigo.value = '';
+                    inputCodigo.focus();
+                }
                 return;
             }
             if (inputProduto) inputProduto.value = encontrado.produto || '';
@@ -814,14 +740,142 @@ function iniciarLeitorCodigoBarras() {
                     loteId: loteIdBipe
                 });
                 renderFila();
-                inputCodigo.value = '';
-                inputCodigo.focus();
+                if (inputCodigo) {
+                    inputCodigo.value = '';
+                    inputCodigo.focus();
+                }
             } else {
-                inputCodigo.select();
+                inputCodigo?.select();
             }
         } catch (err) {
             console.error('Erro ao buscar código de barras:', err);
+            alert('Erro ao consultar o código de barras.');
         }
+    }
+
+    // === SCANNER DE CÂMERA OTIMIZADO PARA CÓDIGO DE BARRAS ===
+    const montarScannerCameraDinamico = () => {
+        const inputCodigo = document.getElementById('codigo-barras');
+        if (!inputCodigo || document.getElementById('btn-abrir-camera')) return;
+
+        let html5QrCode = null;
+        let cameraAtiva = false;
+        let bloqueioLeitura = false;
+
+        const btnCamera = h('button', {
+            type: 'button',
+            id: 'btn-abrir-camera',
+            text: '📷 Ler com Câmera',
+            style: 'margin-top:6px;padding:8px 12px;border:1px solid #202b3a;border-radius:6px;background:#202b3a;color:#fff;font-size:12px;font-weight:700;cursor:pointer;width:fit-content;'
+        });
+
+        const statusCamera = h('div', {
+            id: 'status-camera-leitura',
+            style: 'display:none;margin-top:6px;font-size:12px;font-weight:600;color:#1e3a8a;'
+        });
+
+        const boxCamera = h('div', {
+            id: 'leitor-camera',
+            style: 'display:none;width:100%;max-width:420px;margin-top:8px;border:2px solid #202b3a;border-radius:8px;overflow:hidden;background:#000;'
+        });
+
+        const fecharCamera = async () => {
+            if (html5QrCode && cameraAtiva) {
+                try {
+                    await html5QrCode.stop();
+                    html5QrCode.clear();
+                } catch (_) {}
+            }
+            cameraAtiva = false;
+            bloqueioLeitura = false;
+            boxCamera.style.display = 'none';
+            btnCamera.textContent = '📷 Ler com Câmera';
+        };
+
+        btnCamera.addEventListener('click', async () => {
+            if (cameraAtiva) {
+                await fecharCamera();
+                return;
+            }
+            if (typeof Html5Qrcode === 'undefined') {
+                alert('Biblioteca da câmera ainda não carregou.');
+                return;
+            }
+
+            boxCamera.style.display = 'block';
+            statusCamera.style.display = 'block';
+            statusCamera.textContent = 'Aponte a câmera na horizontal para o código de barras...';
+            btnCamera.textContent = '❌ Fechar Câmera';
+
+            const formatosSuportados = typeof Html5QrcodeSupportedFormats !== 'undefined'
+                ? [
+                    Html5QrcodeSupportedFormats.EAN_13,
+                    Html5QrcodeSupportedFormats.EAN_8,
+                    Html5QrcodeSupportedFormats.UPC_A,
+                    Html5QrcodeSupportedFormats.UPC_E,
+                    Html5QrcodeSupportedFormats.CODE_128,
+                    Html5QrcodeSupportedFormats.CODE_39,
+                    Html5QrcodeSupportedFormats.ITF,
+                    Html5QrcodeSupportedFormats.QR_CODE
+                ]
+                : undefined;
+
+            html5QrCode = new Html5Qrcode('leitor-camera', {
+                formatsToSupport: formatosSuportados,
+                experimentalFeatures: { useBarCodeDetectorIfSupported: true },
+                verbose: false
+            });
+
+            const configScanner = {
+                fps: 15,
+                qrbox: (viewfinderWidth, viewfinderHeight) => ({
+                    width: Math.max(220, Math.floor(viewfinderWidth * 0.85)),
+                    height: Math.max(95, Math.floor(viewfinderHeight * 0.38))
+                }),
+                aspectRatio: 1.5
+            };
+
+            try {
+                await html5QrCode.start(
+                    { facingMode: 'environment' },
+                    configScanner,
+                    async (codigoLido) => {
+                        if (bloqueioLeitura) return;
+                        bloqueioLeitura = true;
+
+                        const limpo = limpar(codigoLido);
+                        statusCamera.textContent = `Código lido: ${limpo}. Buscando produto...`;
+                        if (navigator.vibrate) navigator.vibrate(120);
+
+                        await fecharCamera();
+                        await processarCodigoBarras(limpo);
+                        statusCamera.textContent = `Última leitura: ${limpo}`;
+                    }
+                );
+                cameraAtiva = true;
+            } catch (err) {
+                await fecharCamera();
+                statusCamera.style.display = 'none';
+                alert('Não foi possível abrir a câmera: ' + (err?.message || err));
+            }
+        });
+
+        document.getElementById('fecharForm')?.addEventListener('click', fecharCamera);
+        formAlvo.addEventListener('reset', fecharCamera);
+
+        inputCodigo.insertAdjacentElement('afterend', boxCamera);
+        inputCodigo.insertAdjacentElement('afterend', statusCamera);
+        inputCodigo.insertAdjacentElement('afterend', btnCamera);
+    };
+
+    montarScannerCameraDinamico();
+
+    document.addEventListener('keydown', async (e) => {
+        const inputCodigo = e.target;
+        if (!inputCodigo || inputCodigo.id !== 'codigo-barras' || e.key !== 'Enter') return;
+        e.preventDefault();
+        e.stopPropagation();
+        await processarCodigoBarras(inputCodigo.value);
     }, true);
 }
 
