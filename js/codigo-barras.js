@@ -13,6 +13,83 @@ function iniciarLeitorCodigoBarras() {
     const fila = new Map();
     const lotesDisponiveisCache = new Map();
 
+    // === SCANNER DE CÂMERA CRIADO DINAMICAMENTE ===
+    const montarScannerCameraDinamico = () => {
+        const inputCodigo = document.getElementById('codigo-barras');
+        if (!inputCodigo || document.getElementById('btn-abrir-camera')) return;
+
+        let html5QrCode = null;
+        let cameraAtiva = false;
+
+        const btnCamera = document.createElement('button');
+        btnCamera.type = 'button';
+        btnCamera.id = 'btn-abrir-camera';
+        btnCamera.textContent = '📷 Ler com Câmera';
+        btnCamera.style.cssText = 'margin-top:6px;padding:7px 12px;border:1px solid #202b3a;border-radius:6px;background:#202b3a;color:#fff;font-size:12px;font-weight:700;cursor:pointer;width:fit-content;';
+
+        const boxCamera = document.createElement('div');
+        boxCamera.id = 'leitor-camera';
+        boxCamera.style.cssText = 'display:none;width:100%;max-width:400px;margin-top:8px;border:2px solid #202b3a;border-radius:8px;overflow:hidden;background:#000;';
+
+        const fecharCamera = async () => {
+            if (html5QrCode && cameraAtiva) {
+                try {
+                    await html5QrCode.stop();
+                    html5QrCode.clear();
+                } catch (_) {}
+            }
+            cameraAtiva = false;
+            boxCamera.style.display = 'none';
+            btnCamera.textContent = '📷 Ler com Câmera';
+        };
+
+        btnCamera.addEventListener('click', async () => {
+            if (cameraAtiva) {
+                await fecharCamera();
+                return;
+            }
+            if (typeof Html5Qrcode === 'undefined') {
+                alert('Biblioteca da câmera ainda não carregou. Verifique se o script html5-qrcode foi incluído no index.html.');
+                return;
+            }
+
+            boxCamera.style.display = 'block';
+            btnCamera.textContent = '❌ Fechar Câmera';
+            html5QrCode = new Html5Qrcode('leitor-camera');
+
+            try {
+                await html5QrCode.start(
+                    { facingMode: 'environment' },
+                    { fps: 10, qrbox: { width: 250, height: 140 } },
+                    async (codigoLido) => {
+                        await fecharCamera();
+                        inputCodigo.value = limpar(codigoLido);
+                        inputCodigo.dispatchEvent(new KeyboardEvent('keydown', {
+                            key: 'Enter',
+                            code: 'Enter',
+                            keyCode: 13,
+                            which: 13,
+                            bubbles: true,
+                            cancelable: true
+                        }));
+                    }
+                );
+                cameraAtiva = true;
+            } catch (err) {
+                await fecharCamera();
+                alert('Não foi possível abrir a câmera: ' + (err?.message || err));
+            }
+        });
+
+        document.getElementById('fecharForm')?.addEventListener('click', fecharCamera);
+        formAlvo.addEventListener('reset', fecharCamera);
+
+        inputCodigo.insertAdjacentElement('afterend', boxCamera);
+        inputCodigo.insertAdjacentElement('afterend', btnCamera);
+    };
+
+    montarScannerCameraDinamico();
+
     const obterContainerModal = () => formAlvo.closest('.container-cadastro-produto') || formAlvo;
 
     const modoTexto = () => {
