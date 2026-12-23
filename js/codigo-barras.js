@@ -753,6 +753,155 @@ function iniciarLeitorCodigoBarras() {
         }
     }
 
+    // === DECODIFICADOR DE FOTO REAL DE CELULAR (RECORTE CENTRAL + BINARIZAÇÃO + MULTI-ESCALA) ===
+    function aplicarBinarizacaoOtsu(ctx, w, h) {
+        const imgData = ctx.getImageData(0, 0, w, h);
+        const data = imgData.data;
+        const hist = new Uint32Array(256);
+        const total = w * h;
+
+        for (let i = 0; i < data.length; i += 4) {
+            const lum = (data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114) | 0;
+            data[i] = lum;
+            hist[lum]++;
+        }
+
+        let somaTotal = 0;
+        for (let t = 0; t < 256; t++) somaTotal += t * hist[t];
+
+        let somaFundo = 0;
+        let pesoFundo = 0;
+        let maxVar = 0;
+        let limiar = 128;
+
+        for (let t = 0; t < 256; t++) {
+            pesoFundo += hist[t];
+            if (pesoFundo === 0) continue;
+            const pesoFrente = total - pesoFundo;
+            if (pesoFrente === 0) break;
+
+            somaFundo += t * hist[t];
+            const mediaFundo = somaFundo / pesoFundo;
+            const mediaFrente = (somaTotal - somaFundo) / pesoFrente;
+            const varEntre = pesoFundo * pesoFrente * (mediaFundo - mediaFrente) ** 2;
+
+            if (varEntre > maxVar) {
+                maxVar = varEntre;
+                limiar = t;
+            }
+        }
+
+        for (let i = 0; i < data.length; i += 4) {
+            const v = data[i] >= limiar ? 255 : 0;
+            data[i] = data[i + 1] = data[i + 2] = v;
+        }
+        ctx.putImageData(imgData, 0, 0);
+    }
+
+    async function decodificarImagemComPreProcessamento(arquivo) {
+        const imgUrl = URL.createObjectURL(arquivo);
+        const img = new Image();
+        await new Promise((resolve, reject) => {
+            img.onload = resolve;
+            img.onerror = reject;
+            img.src = imgUrl;
+        });
+
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+
+        const containerTemp = document.createElement('div');
+        containerTemp.id = 'leitor-temp-oculto-' + Date.now();
+        containerTemp.style.display = 'none';
+        document.body.appendChild(containerTemp);
+
+        // Recortes: imagem inteira + miolo central 60% (onde o usuário mira o código na embalagem)
+        const recortes = [
+            { sx: 0, sy: 0, sw: img.naturalWidth, sh: img.naturalHeight },
+            {
+                sx: Math.round(img.naturalWidth * 0.15),
+                sy: Math.round(img.naturalHeight * 0.25),
+                sw: Math.round(img.naturalWidth * 0.70),
+                sh: Math.round(img.naturalHeight * 0.50)
+            }
+        ];
+        const angulos = [0, 90, -90];
+        const modos = ['natural', 'binario'];
+
+        const testarCanvas = async () => {
+            if ('BarcodeDetector' in window) {
+                try {
+                    const detector = new window.BarcodeDetector({
+                        formats: ['ean_13', 'ean_8', 'code_128', 'code_39', 'upc_a', 'upc_e', 'itf', 'qr_code']
+                    });
+                    const achados = await detector.detect(canvas);
+                    if (Array.isArray(achados) && achados.length > 0 && achados[0].rawValue) {
+                        return achados[0].rawValue;
+                    }
+                } catch (_) {}
+            }
+
+            if (typeof Html5Qrcode !== 'undefined') {
+                const blob = await new Promise((res) => canvas.toBlob(res, 'image/png'));
+                if (blob) {
+                    const fileProcessado = new File([blob], 'codigo.png', { type: 'image/png' });
+                    const leitor = new Html5Qrcode(containerTemp.id, {
+                        experimentalFeatures: { useBarCodeDetectorIfSupported: false },
+                        verbose: false
+                    });
+                    try {
+                        const texto = await leitor.scanFile(fileProcessado, false);
+                        leitor.clear();
+                        if (texto) return texto;
+                    } catch (_) {
+                        try { leitor.clear(); } catch (__) {}
+                    }
+                }
+            }
+            return null;
+        };
+
+        try {
+            for (const rec of recortes) {
+                const maxLado = 1100;
+                const proporcao = Math.min(1, maxLado / Math.max(rec.sw, rec.sh));
+                const w = Math.round(rec.sw * proporcao);
+                const hImg = Math.round(rec.sh * proporcao);
+
+                for (const angulo of angulos) {
+                    for (const modo of modos) {
+                        if (angulo === 0) {
+                            canvas.width = w;
+                            canvas.height = hImg;
+                        } else {
+                            canvas.width = hImg;
+                            canvas.height = w;
+                        }
+
+                        ctx.save();
+                        ctx.fillStyle = '#ffffff';
+                        ctx.fillRect(0, 0, canvas.width, canvas.height);
+                        ctx.translate(canvas.width / 2, canvas.height / 2);
+                        ctx.rotate((angulo * Math.PI) / 180);
+                        ctx.drawImage(img, rec.sx, rec.sy, rec.sw, rec.sh, -w / 2, -hImg / 2, w, hImg);
+                        ctx.restore();
+
+                        if (modo === 'binario') {
+                            aplicarBinarizacaoOtsu(ctx, canvas.width, canvas.height);
+                        }
+
+                        const resultado = await testarCanvas();
+                        if (resultado) return resultado;
+                    }
+                }
+            }
+            return null;
+        } finally {
+            URL.revokeObjectURL(imgUrl);
+            containerTemp.remove();
+        }
+    }
+
     // === SCANNER DE CÂMERA COM CAPTURA DE FOTO + LEITURA CONTÍNUA ===
     const montarScannerCameraDinamico = () => {
         const inputCodigo = document.getElementById('codigo-barras');
@@ -835,12 +984,7 @@ function iniciarLeitorCodigoBarras() {
             mostrarStatus(`Última leitura: ${limpo}`);
         };
 
-        // Botão 1: Tirar foto com a câmera nativa do celular (foco macro automático perfeito!)
         btnFotoCodigo.addEventListener('click', () => {
-            if (typeof Html5Qrcode === 'undefined') {
-                alert('Biblioteca de leitura ainda não carregou.');
-                return;
-            }
             inputFotoArquivo.value = '';
             inputFotoArquivo.click();
         });
@@ -849,25 +993,21 @@ function iniciarLeitorCodigoBarras() {
             const arquivo = e.target?.files?.[0];
             if (!arquivo) return;
 
-            mostrarStatus('Analisando foto do código de barras...');
+            mostrarStatus('Recortando e aumentando contraste das barras...');
             await fecharCamera();
 
-            const scannerArquivo = new Html5Qrcode('leitor-camera', {
-                experimentalFeatures: { useBarCodeDetectorIfSupported: false },
-                verbose: false
-            });
-
             try {
-                const resultado = await scannerArquivo.scanFile(arquivo, false);
-                scannerArquivo.clear();
-                await concluirLeitura(resultado);
+                const codigoEncontrado = await decodificarImagemComPreProcessamento(arquivo);
+                if (codigoEncontrado) {
+                    await concluirLeitura(codigoEncontrado);
+                } else {
+                    mostrarStatus('Não foi possível ler o código na foto. Tente aproximar mais as barras ou evitar brilho sobre o código.', true);
+                }
             } catch (err) {
-                try { scannerArquivo.clear(); } catch (_) {}
-                mostrarStatus('Não foi possível identificar o código na foto. Tente aproximar com boa luz e sem reflexo.', true);
+                mostrarStatus('Erro ao analisar a foto: ' + (err?.message || err), true);
             }
         });
 
-        // Botão 2: Vídeo ao vivo na tela
         btnLanterna.addEventListener('click', async () => {
             if (!html5QrCode || !cameraAtiva) return;
             try {
@@ -919,7 +1059,7 @@ function iniciarLeitorCodigoBarras() {
                 );
                 cameraAtiva = true;
                 btnLanterna.style.display = 'inline-block';
-                mostrarStatus('Aponte para o código de barras (ou use "Tirar Foto do Código" se não focar).');
+                mostrarStatus('Aponte para o código de barras (ou use "Tirar Foto do Código").');
             } catch (err) {
                 await fecharCamera();
                 mostrarStatus('Erro ao abrir câmera: ' + (err?.message || err), true);
