@@ -439,6 +439,21 @@ function iniciarLeitorCodigoBarras() {
 
         const loteSalvoEntrega = limpar(entrega.numero_lote || entrega.lote || prod.numero_lote || '');
         const loteIdSalvo = limpar(entrega.lote_id || '');
+        const aprovador = typeof obterNomeUsuarioAtual === 'function' ? obterNomeUsuarioAtual() : 'Aprovador';
+
+        const respPatchEntrega = await fetch(`${SUPABASE_URL}/rest/v1/entregas_unidade?id=eq.${encodeURIComponent(String(entregaId))}`, {
+            method: 'PATCH',
+            headers,
+            body: JSON.stringify({ status_aprovacao: 'aprovado', aprovado_por: aprovador })
+        });
+        if (!respPatchEntrega.ok) {
+            const detalhePatch = await respPatchEntrega.text().catch(() => '');
+            throw new Error(`Erro ao confirmar entrega #${entregaId} (${respPatchEntrega.status}): ${detalhePatch}`);
+        }
+        const entregaAtualizada = await respPatchEntrega.json().catch(() => []);
+        if (!Array.isArray(entregaAtualizada) || entregaAtualizada.length === 0) {
+            throw new Error('O Supabase bloqueou a atualização da saída pendente (RLS). Rode o SQL de política UPDATE na tabela entregas_unidade.');
+        }
 
         const respPatchProd = await fetch(`${SUPABASE_URL}/rest/v1/produtos?id=eq.${encodeURIComponent(prod.id)}`, {
             method: 'PATCH',
@@ -451,14 +466,6 @@ function iniciarLeitorCodigoBarras() {
             { id: prod.id, produto: prod.produto, qtd: qtdSaida, loteId: loteIdSalvo, numero_lote: loteSalvoEntrega },
             headers
         );
-        const aprovador = typeof obterNomeUsuarioAtual === 'function' ? obterNomeUsuarioAtual() : 'Aprovador';
-
-        const respPatchEntrega = await fetch(`${SUPABASE_URL}/rest/v1/entregas_unidade?id=eq.${encodeURIComponent(String(entregaId))}`, {
-            method: 'PATCH',
-            headers,
-            body: JSON.stringify({ status_aprovacao: 'aprovado', aprovado_por: aprovador })
-        });
-        if (!respPatchEntrega.ok) throw new Error(`Erro ao confirmar entrega #${entregaId}.`);
 
         const loteComprovante = baixados.length ? baixados.join(', ') : loteSalvoEntrega;
         const detalheLote = loteComprovante ? ` [Lote: ${loteComprovante}]` : '';
@@ -477,7 +484,10 @@ function iniciarLeitorCodigoBarras() {
                 responsavel: `${entrega.responsavel || ''} (Conf.: ${aprovador})`
             });
         }
-        location.reload();
+
+        if (typeof buscarProdutos === 'function') {
+            await buscarProdutos(true);
+        }
     }
 
     window.confirmarSaidaPendente = confirmarSaidaPendente;
@@ -782,7 +792,6 @@ function iniciarLeitorCodigoBarras() {
         }
     }
 
-    // === DECODIFICADOR DE FOTO REAL DE CELULAR (RECORTE CENTRAL + BINARIZAÇÃO + MULTI-ESCALA) ===
     function aplicarBinarizacaoOtsu(ctx, w, h) {
         const imgData = ctx.getImageData(0, 0, w, h);
         const data = imgData.data;
@@ -844,7 +853,6 @@ function iniciarLeitorCodigoBarras() {
         containerTemp.style.display = 'none';
         document.body.appendChild(containerTemp);
 
-        // Recortes: imagem inteira + miolo central 60% (onde o usuário mira o código na embalagem)
         const recortes = [
             { sx: 0, sy: 0, sw: img.naturalWidth, sh: img.naturalHeight },
             {
@@ -931,7 +939,6 @@ function iniciarLeitorCodigoBarras() {
         }
     }
 
-    // === SCANNER DE CÂMERA COM CAPTURA DE FOTO + LEITURA CONTÍNUA ===
     const montarScannerCameraDinamico = () => {
         const inputCodigo = document.getElementById('codigo-barras');
         if (!inputCodigo || document.getElementById('btn-abrir-camera')) return;
