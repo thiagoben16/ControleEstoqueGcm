@@ -6,16 +6,6 @@ function iniciarMovimentacaoEstoque() {
 
     let tipoMovimentacao = null;
 
-    function pegarHeadersMovimentacao() {
-        const authToken = localStorage.getItem('tokenEstoque') || token || SUPABASE_KEY;
-        return {
-            'Content-Type': 'application/json',
-            'apikey': SUPABASE_KEY,
-            'Authorization': `Bearer ${authToken}`,
-            'Prefer': 'return=representation'
-        };
-    }
-
     function garantirCampoUnidadeNoFormulario() {
         if (document.getElementById('unidadeSelect')) return;
 
@@ -37,7 +27,7 @@ function iniciarMovimentacaoEstoque() {
         if (!select) return;
 
         const resposta = await fetch(`${SUPABASE_URL}/rest/v1/unidades?ativa=eq.true&select=id,nome&order=nome.asc`, {
-            headers: pegarHeadersMovimentacao()
+            headers: obterHeadersSupabase()
         });
 
         if (!resposta.ok) {
@@ -93,7 +83,7 @@ function iniciarMovimentacaoEstoque() {
         try {
             const resposta = await fetch(`${SUPABASE_URL}/rest/v1/produtos?select=id,produto,quantidade&order=produto.asc`, {
                 method: 'GET',
-                headers: pegarHeadersMovimentacao()
+                headers: obterHeadersSupabase()
             });
             if (!resposta.ok) return;
 

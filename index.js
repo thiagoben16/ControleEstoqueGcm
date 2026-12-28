@@ -1,3 +1,19 @@
+function obterTokenValidoIndex() {
+    if (typeof obterTokenValidoProdutos === 'function') {
+        return obterTokenValidoProdutos();
+    }
+    const rawToken = localStorage.getItem('tokenEstoque') || (typeof token !== 'undefined' ? token : '');
+    if (rawToken && rawToken !== 'null' && rawToken !== 'undefined' && rawToken.split('.').length === 3) {
+        try {
+            const payload = JSON.parse(atob(rawToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+            if (!payload.exp || (payload.exp * 1000) > Date.now()) {
+                return rawToken;
+            }
+        } catch (_) {}
+    }
+    return typeof SUPABASE_KEY !== 'undefined' ? SUPABASE_KEY : '';
+}
+
 function normalizarTextoProduto(texto) {
     return String(texto || '')
         .normalize('NFD')
@@ -42,15 +58,15 @@ function calculaStatus(qtdBruta, statusAtual) {
     if (qtd === 0) status = 'Comprar';
     else if (qtd <= 5) status = 'Comprar';
 
-    return ({ valido: true, qtd, status });
+    return { valido: true, qtd, status };
 }
 
 function sincronizaEstatus() {
-    if (!inputQuantidadeCadastrada || !inputStatuts) return;
+    if (typeof inputQuantidadeCadastrada === 'undefined' || !inputQuantidadeCadastrada || typeof inputStatuts === 'undefined' || !inputStatuts) return;
     const resultado = calculaStatus(inputQuantidadeCadastrada.value, inputStatuts.value);
     if (!resultado.valido) return resultado;
     inputStatuts.value = resultado.status;
-    if (totalRegistros) totalRegistros.textContent = String(resultado.qtd);
+    if (typeof totalRegistros !== 'undefined' && totalRegistros) totalRegistros.textContent = String(resultado.qtd);
 
     return resultado;
 }
@@ -84,7 +100,7 @@ function atualizarCardsMovimentacao(historico = []) {
 function gerarComprovanteSaida(dados) {
     const listaItens = Array.isArray(dados.itens) && dados.itens.length
         ? dados.itens
-        : Array.of({ material: dados.material, quantidade: dados.quantidade, numero_lote: dados.numero_lote || dados.lote || '-' });
+        : [{ material: dados.material, quantidade: dados.quantidade, numero_lote: dados.numero_lote || dados.lote || '-' }];
 
     const linhasItens = listaItens
         .map((it) => `<tr><td>${it.material || ''}</td><td>${it.numero_lote || it.lote || '-'}</td><td>${it.quantidade ?? ''}</td></tr>`)
@@ -120,15 +136,15 @@ function gerarComprovanteSaida(dados) {
   <table>
     <tr><th>Protocolo</th><td colspan="2">${dados.id || '-'}</td></tr>
     <tr><th>Data / Hora</th><td colspan="2">${dataHora}</td></tr>
-    <tr><th>Competência</th><td colspan="2">${dados.competencia}</td></tr>
-    <tr><th>Unidade destino</th><td colspan="2">${dados.unidadeNome}</td></tr>
+    <tr><th>Competência</th><td colspan="2">${dados.competencia || '-'}</td></tr>
+    <tr><th>Unidade destino</th><td colspan="2">${dados.unidadeNome || '-'}</td></tr>
     <tr><th>Produto enviado</th><th>Lote</th><th>Quantidade</th></tr>
     ${linhasItens}
-    <tr><th>Operador do sistema</th><td colspan="2">${dados.responsavel}</td></tr>
+    <tr><th>Operador do sistema</th><td colspan="2">${dados.responsavel || '-'}</td></tr>
   </table>
   <div class="assinaturas">
-    <div>${dados.responsavel}<br />Expedição / Estoque</div>
-    <div>Recebedor — ${dados.unidadeNome}<br />Nome / Matrícula</div>
+    <div>${dados.responsavel || ''}<br />Expedição / Estoque</div>
+    <div>Recebedor — ${dados.unidadeNome || ''}<br />Nome / Matrícula</div>
   </div>
   <button onclick="window.print()">Imprimir / Salvar PDF</button>
 </body>
@@ -139,47 +155,48 @@ function gerarComprovanteSaida(dados) {
 atualizarCardsMovimentacao([]);
 
 document.addEventListener('DOMContentLoaded', () => {
-    pegarNomeDoUsuario();
-    movimentarBotao(botoesCadastro);
-    abrirFormulario(secaoCadastro, btnCadastrar);
-    fecharFormulario(secaoCadastro, btnFecharForm);
-    acoesEditarExcluir = iniciarAcoesEditarExcluir(() => buscarProdutos());
-    enviandoFormulario(formularioCadastro);
-    iniciarTabelaProdutos();
-    iniciarMovimentacaoEstoque();
-    iniciarRelatorioEstoque();
-    renderizarHistoricoEstoque();
-    inputQuantidadeCadastrada?.addEventListener('input', sincronizaEstatus);
+    if (typeof pegarNomeDoUsuario === 'function') pegarNomeDoUsuario();
+    if (typeof movimentarBotao === 'function' && typeof botoesCadastro !== 'undefined') movimentarBotao(botoesCadastro);
+    if (typeof abrirFormulario === 'function' && typeof secaoCadastro !== 'undefined' && typeof btnCadastrar !== 'undefined') {
+        abrirFormulario(secaoCadastro, btnCadastrar);
+    }
+    if (typeof fecharFormulario === 'function' && typeof secaoCadastro !== 'undefined' && typeof btnFecharForm !== 'undefined') {
+        fecharFormulario(secaoCadastro, btnFecharForm);
+    }
+    if (typeof iniciarAcoesEditarExcluir === 'function' && typeof buscarProdutos === 'function') {
+        window.acoesEditarExcluir = iniciarAcoesEditarExcluir(() => buscarProdutos());
+    }
+    if (typeof enviandoFormulario === 'function' && typeof formularioCadastro !== 'undefined') {
+        enviandoFormulario(formularioCadastro);
+    }
+    if (typeof iniciarTabelaProdutos === 'function') iniciarTabelaProdutos();
+    if (typeof iniciarMovimentacaoEstoque === 'function') iniciarMovimentacaoEstoque();
+    if (typeof iniciarRelatorioEstoque === 'function') iniciarRelatorioEstoque();
+    if (typeof renderizarHistoricoEstoque === 'function') renderizarHistoricoEstoque();
+    if (typeof inputQuantidadeCadastrada !== 'undefined' && inputQuantidadeCadastrada) {
+        inputQuantidadeCadastrada.addEventListener('input', sincronizaEstatus);
+    }
     colocarBarraDERolagem(tabela);
     colocarBarraDERolagem(listaHistorico);
-    iniciarLeitorCodigoBarras();
-    formularioCadastro?.addEventListener('reset', () => {
-        setTimeout(() => {
-            document.getElementById('codigo-barras')?.focus();
-        }, 0);
-    });
+    if (typeof iniciarLeitorCodigoBarras === 'function') iniciarLeitorCodigoBarras();
+    if (typeof formularioCadastro !== 'undefined' && formularioCadastro) {
+        formularioCadastro.addEventListener('reset', () => {
+            setTimeout(() => {
+                document.getElementById('codigo-barras')?.focus();
+            }, 0);
+        });
+    }
 });
 
 (function conectarCardsAoSupabase() {
-    const original =
-        typeof registrarHistoricoEstoque === 'function'
-            ? registrarHistoricoEstoque
-            : null;
-
-    const normalizar = (v) =>
-        String(v || '')
-            .normalize('NFD')
-            .replace(/[\u0300-\u036f]/g, '')
-            .trim()
-            .toLowerCase();
-
     async function atualizarTotaisMesCards() {
         try {
+            if (typeof SUPABASE_URL === 'undefined' || typeof SUPABASE_KEY === 'undefined') return;
             const agora = new Date();
             const competenciaAtual = `${agora.getFullYear()}-${String(agora.getMonth() + 1).padStart(2, '0')}`;
             const inicioMes = new Date(agora.getFullYear(), agora.getMonth(), 1).toISOString();
             const fimMes = new Date(agora.getFullYear(), agora.getMonth() + 1, 1).toISOString();
-            const authToken = localStorage.getItem('tokenEstoque') || token || SUPABASE_KEY;
+            const authToken = obterTokenValidoIndex();
             const headers = {
                 'Content-Type': 'application/json',
                 'apikey': SUPABASE_KEY,
@@ -263,16 +280,15 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
             }
 
-        totalEntradasMes = entradasMovs;
-        totalSaidasMes = Math.max(saidasEntregas, saidasMovs);
-        const cardsMes = document.querySelectorAll('.resumo-cards .card');
-        if (cardsMes && cardsMes.length >= 4) {
-            const valEntrada = cardsMes[2].querySelector('.card-valor');
-            const valSaida = cardsMes[3].querySelector('.card-valor');
-            if (valEntrada) valEntrada.textContent = String(totalEntradasMes);
-            if (valSaida) valSaida.textContent = String(totalSaidasMes);
-        }
-    
+            window.totalEntradasMes = entradasMovs;
+            window.totalSaidasMes = Math.max(saidasEntregas, saidasMovs);
+            const cardsMes = document.querySelectorAll('.resumo-cards .card');
+            if (cardsMes && cardsMes.length >= 4) {
+                const valEntrada = cardsMes[2].querySelector('.card-valor');
+                const valSaida = cardsMes[3].querySelector('.card-valor');
+                if (valEntrada) valEntrada.textContent = String(window.totalEntradasMes);
+                if (valSaida) valSaida.textContent = String(window.totalSaidasMes);
+            }
         } catch (err) {
             console.error('Erro ao atualizar saídas do mês nos cards:', err);
         }
@@ -280,7 +296,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     window.atualizarTotaisMesCards = atualizarTotaisMesCards;
 
-    registrarHistoricoEstoque = async function (acao, detalhe) {
+    window.registrarHistoricoEstoque = async function (acao, detalhe) {
         try {
             const texto = `${acao || ''} ${detalhe || ''}`;
             const textoNormalizado = texto.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -295,7 +311,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             const quantidadeEncontrada = String(detalhe || '').match(/(?:^(?:entrada|sa[ií]da)\s+de\s+|(?:quantidade|qtd)\s*:?\s*)(\d+)/i);
             const quantidade = quantidadeEncontrada ? Number(quantidadeEncontrada[1]) : 0;
-            const authToken = localStorage.getItem('tokenEstoque') || SUPABASE_KEY;
+            const authToken = obterTokenValidoIndex();
 
             const resposta = await fetch(`${SUPABASE_URL}/rest/v1/movimentacoes_estoque`, {
                 method: 'POST',
@@ -308,7 +324,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 body: JSON.stringify({
                     tipo,
                     quantidade,
-                    usuario: obterNomeUsuarioAtual(),
+                    usuario: typeof obterNomeUsuarioAtual === 'function' ? obterNomeUsuarioAtual() : (localStorage.getItem('usuarioNome') || 'Operador'),
                     detalhe: String(detalhe || '')
                 })
             });
@@ -319,10 +335,11 @@ document.addEventListener('DOMContentLoaded', () => {
             }
 
             await atualizarTotaisMesCards();
-            await renderizarHistoricoEstoque();
+            if (typeof renderizarHistoricoEstoque === 'function') {
+                await renderizarHistoricoEstoque();
+            }
 
             return true;
-
         } catch (erro) {
             console.error('Falha ao registrar histórico:', erro);
             alert(`Atenção: não foi possível registrar a alteração no histórico.\n${erro.message}`);
@@ -331,10 +348,7 @@ document.addEventListener('DOMContentLoaded', () => {
     };
 
     if (document.readyState === 'loading') {
-        document.addEventListener(
-            'DOMContentLoaded',
-            atualizarTotaisMesCards
-        );
+        document.addEventListener('DOMContentLoaded', atualizarTotaisMesCards);
     } else {
         atualizarTotaisMesCards();
     }
@@ -426,10 +440,32 @@ document.addEventListener('DOMContentLoaded', () => {
 })();
 
 (() => {
-    const h = (t, a = {}, f = []) => { const e = document.createElement(t); Object.entries(a).forEach(([k, v]) => (k === 'text' ? (e.textContent = v) : k === 'on' ? Object.entries(v).forEach(([ev, fn]) => e.addEventListener(ev, fn)) : e.setAttribute(k, v))); e.append(...f); return e; };
-    const val = (s) => { const m = String(s ?? '').trim().match(/^(\d{1,4})[\/\-](\d{1,2})[\/\-](\d{1,4})$/); if (!m || /indeterminado/i.test(s)) return null; const [a, mes, d] = m[1].length === 4 ? [+m[1], +m[2], +m[3]] : [+m[3] < 100 ? +m[3] + 2000 : +m[3], +m[2], +m[1]], dt = new Date(a, mes - 1, d), hoje = new Date(); hoje.setHours(0, 0, 0, 0); const dias = Math.floor((hoje - dt) / 86400000); return dt.getFullYear() === a && dt.getMonth() === mes - 1 && dt.getDate() === d && dias > 0 ? { dataBr: dt.toLocaleDateString('pt-BR'), dias } : null; };
-    const rep = (it) => { const q = +(it.quantidade ?? 0), min = +(it.estoque_minimo ?? 30); return q <= 0 ? { label: 'Comprar', cls: 'r', falta: Math.max(min - q, 1) } : q <= min ? { label: 'Estoque baixo', cls: 'y', falta: Math.max(min - q, 0) } : { label: 'OK', cls: 'g', falta: 0 }; };
-    const tpH = (r) => { const a = String(r.acao || '').toLowerCase(), d = String(r.detalhe || '').toLowerCase(), q = d.match(/(?:entrada|sa[ií]da)\s+de\s+(\d+)\b/i); return d.startsWith('entrada') ? { tipo: 'Entrada', cls: 'g', qtd: q ? +q[1] : null } : /^sa[ií]da/.test(d) ? { tipo: 'Saída', cls: 'r', qtd: q ? +q[1] : null } : a.includes('cadastro') ? { tipo: 'Cadastro', cls: 'b', qtd: null } : a.includes('edi') ? { tipo: 'Edição', cls: 'y', qtd: null } : a.includes('excl') ? { tipo: 'Exclusão', cls: 'r', qtd: null } : { tipo: r.acao || 'Outro', cls: 'b', qtd: null }; };
+    const h = (t, a = {}, f = []) => {
+        const e = document.createElement(t);
+        Object.entries(a).forEach(([k, v]) => (k === 'text' ? (e.textContent = v) : k === 'on' ? Object.entries(v).forEach(([ev, fn]) => e.addEventListener(ev, fn)) : e.setAttribute(k, v)));
+        e.append(...f);
+        return e;
+    };
+    const val = (s) => {
+        const m = String(s ?? '').trim().match(/^(\d{1,4})[\/\-](\d{1,2})[\/\-](\d{1,4})$/);
+        if (!m || /indeterminado/i.test(s)) return null;
+        const [a, mes, d] = m[1].length === 4 ? [+m[1], +m[2], +m[3]] : [+m[3] < 100 ? +m[3] + 2000 : +m[3], +m[2], +m[1]],
+            dt = new Date(a, mes - 1, d),
+            hoje = new Date();
+        hoje.setHours(0, 0, 0, 0);
+        const dias = Math.floor((hoje - dt) / 86400000);
+        return dt.getFullYear() === a && dt.getMonth() === mes - 1 && dt.getDate() === d && dias > 0 ? { dataBr: dt.toLocaleDateString('pt-BR'), dias } : null;
+    };
+    const rep = (it) => {
+        const q = +(it.quantidade ?? 0), min = +(it.estoque_minimo ?? 30);
+        return q <= 0 ? { label: 'Comprar', cls: 'r', falta: Math.max(min - q, 1) } : q <= min ? { label: 'Estoque baixo', cls: 'y', falta: Math.max(min - q, 0) } : { label: 'OK', cls: 'g', falta: 0 };
+    };
+    const tpH = (r) => {
+        const a = String(r.acao || '').toLowerCase(),
+            d = String(r.detalhe || '').toLowerCase(),
+            q = d.match(/(?:entrada|sa[ií]da)\s+de\s+(\d+)\b/i);
+        return d.startsWith('entrada') ? { tipo: 'Entrada', cls: 'g', qtd: q ? +q[1] : null } : /^sa[ií]da/.test(d) ? { tipo: 'Saída', cls: 'r', qtd: q ? +q[1] : null } : a.includes('cadastro') ? { tipo: 'Cadastro', cls: 'b', qtd: null } : a.includes('edi') ? { tipo: 'Edição', cls: 'y', qtd: null } : a.includes('excl') ? { tipo: 'Exclusão', cls: 'r', qtd: null } : { tipo: r.acao || 'Outro', cls: 'b', qtd: null };
+    };
 
     const abrir = (titulo, cols, campos, fn) => {
         const w = window.open('', '_blank', 'width=1180,height=780');
@@ -480,9 +516,10 @@ document.addEventListener('DOMContentLoaded', () => {
     };
 
     async function imprimirVencidosDetalhado() {
+        const authToken = obterTokenValidoIndex();
         const headersAuth = {
             apikey: SUPABASE_KEY,
-            Authorization: `Bearer ${localStorage.getItem('tokenEstoque') || SUPABASE_KEY}`
+            Authorization: `Bearer ${authToken}`
         };
         const [r, rLotes] = await Promise.all([
             fetch(`${SUPABASE_URL}/rest/v1/produtos?select=*&order=id.desc`, { headers: headersAuth }),
@@ -569,7 +606,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     async function imprimirHistoricoAlteracoes() {
-        const authToken = localStorage.getItem('tokenEstoque') || SUPABASE_KEY;
+        const authToken = obterTokenValidoIndex();
         const headersAuth = {
             apikey: SUPABASE_KEY,
             Authorization: `Bearer ${authToken}`
@@ -679,7 +716,7 @@ document.addEventListener('DOMContentLoaded', () => {
         );
     }
 
-    new MutationObserver(() => {
+    function anexarBotoesRelatorio() {
         const modal = document.getElementById('modal-relatorio-estoque');
         if (!modal) return;
 
@@ -715,49 +752,13 @@ document.addEventListener('DOMContentLoaded', () => {
             }),
             fechar || null
         );
-    }).observe(document.body, { childList: true, subtree: true });
+    }
 
-    new MutationObserver(() => {
-        const modal = document.getElementById('modal-relatorio-estoque');
-        if (!modal) return;
-
-        modal.querySelectorAll('.relatorio-bloco').forEach((b) => {
-            const t = (b.querySelector('h3')?.textContent || '').toLowerCase();
-            if (t.includes('validade')) b.dataset.blocoRelatorio = 'vencidos';
-            if (t.includes('histórico')) b.dataset.blocoRelatorio = 'historico';
-        });
-
-        const acoes = modal.querySelector('.relatorio-acoes-topo');
-        const fechar = modal.querySelector('#btn-fechar-relatorio');
-
-        if (!acoes || modal.querySelector('#btn-imprimir-vencidos')) return;
-
-        acoes.insertBefore(
-            h('button', {
-                type: 'button',
-                id: 'btn-imprimir-vencidos',
-                class: 'btn-relatorio-secundario',
-                text: 'Imprimir Vencidos',
-                on: { click: imprimirVencidosDetalhado }
-            }),
-            fechar || null
-        );
-
-        acoes.insertBefore(
-            h('button', {
-                type: 'button',
-                id: 'btn-imprimir-historico',
-                class: 'btn-relatorio-secundario',
-                text: 'Imprimir Histórico',
-                on: { click: imprimirHistoricoAlteracoes }
-            }),
-            fechar || null
-        );
-    }).observe(document.body, { childList: true, subtree: true });
+    new MutationObserver(anexarBotoesRelatorio).observe(document.body, { childList: true, subtree: true });
 })();
 
 document.getElementById('sair-program')?.addEventListener('click', () => {
-    ['tokenEstoque', 'refreshTokenEstoque', 'usuarioEmail', 'usuarioNome'].forEach((k) => localStorage.removeItem(k));
+    ['tokenEstoque', 'refreshTokenEstoque', 'usuarioEmail', 'usuarioNome', 'usuarioId'].forEach((k) => localStorage.removeItem(k));
     window.location.replace('login.html');
 });
 

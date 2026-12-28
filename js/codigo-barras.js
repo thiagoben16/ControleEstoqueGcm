@@ -13,6 +13,50 @@ function iniciarLeitorCodigoBarras() {
     const fila = new Map();
     const lotesDisponiveisCache = new Map();
 
+    const obterTokenValido = () => {
+        if (typeof obterTokenValidoProdutos === 'function') {
+            return obterTokenValidoProdutos();
+        }
+        const rawToken = localStorage.getItem('tokenEstoque') || (typeof token !== 'undefined' ? token : '');
+        if (rawToken && rawToken !== 'null' && rawToken !== 'undefined' && rawToken.split('.').length === 3) {
+            try {
+                const payload = JSON.parse(atob(rawToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+                if (!payload.exp || (payload.exp * 1000) > Date.now()) {
+                    return rawToken;
+                }
+            } catch (_) {}
+        }
+        return SUPABASE_KEY;
+    };
+
+    const formatarProdutoId = (idBruto) => {
+        if (typeof formatarProdutoIdLote === 'function') {
+            return formatarProdutoIdLote(idBruto);
+        }
+        const str = String(idBruto ?? '').trim();
+        if (/^\d+$/.test(str)) return Number(str);
+        return str;
+    };
+
+    const normalizarValidade = (validadeBruta) => {
+        if (typeof normalizarValidadeParaLote === 'function') {
+            return normalizarValidadeParaLote(validadeBruta);
+        }
+        const limpo = String(validadeBruta ?? '').trim();
+        if (!limpo || /indeterminado/i.test(limpo)) return null;
+        const matchISO = limpo.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+        if (matchISO) {
+            return `${matchISO[1]}-${String(Number(matchISO[2])).padStart(2, '0')}-${String(Number(matchISO[3])).padStart(2, '0')}`;
+        }
+        const matchBR = limpo.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+        if (matchBR) {
+            let ano = Number(matchBR[3]);
+            if (ano < 100) ano += 2000;
+            return `${ano}-${String(Number(matchBR[2])).padStart(2, '0')}-${String(Number(matchBR[1])).padStart(2, '0')}`;
+        }
+        return limpo;
+    };
+
     const obterContainerModal = () => formAlvo.closest('.container-cadastro-produto') || formAlvo;
 
     const modoTexto = () => {
@@ -40,11 +84,8 @@ function iniciarLeitorCodigoBarras() {
     const APROVADORES_SAIDA = [
         'thiago.bernardes@londrina.pr.gov.br',
         '8b55eb51-13e2-4e47-9569-d748c97e0000',
-        'thiago',
         'thaisa.gabriela@londrina.pr.gov.br',
-        '2e2676ef-3941-4564-b078-2bf29f15c004',
-        'thaisa',
-        'taisa'
+        '2e2676ef-3941-4564-b078-2bf29f15c004'
     ];
 
     const normalizarTextoPermissao = (v) => String(v || '')
@@ -57,8 +98,8 @@ function iniciarLeitorCodigoBarras() {
         let emailToken = '';
         let subToken = '';
         try {
-            const rawToken = localStorage.getItem('tokenEstoque') || '';
-            if (rawToken.split('.').length === 3) {
+            const rawToken = obterTokenValido();
+            if (rawToken && rawToken !== SUPABASE_KEY && rawToken.split('.').length === 3) {
                 const payload = JSON.parse(atob(rawToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
                 emailToken = payload.email || '';
                 subToken = payload.sub || '';
@@ -68,14 +109,12 @@ function iniciarLeitorCodigoBarras() {
         const refsUsuario = [
             localStorage.getItem('usuarioEmail'),
             localStorage.getItem('usuarioId'),
-            typeof obterNomeUsuarioAtual === 'function' ? obterNomeUsuarioAtual() : '',
             emailToken,
             subToken
         ].map(normalizarTextoPermissao).filter(Boolean);
 
-        return refsUsuario.some((ref) =>
-            APROVADORES_SAIDA.some((item) => ref.includes(normalizarTextoPermissao(item)))
-        );
+        const aprovadoresNorm = APROVADORES_SAIDA.map(normalizarTextoPermissao);
+        return refsUsuario.some((ref) => aprovadoresNorm.includes(ref));
     };
 
     const montarFiltroCodigo = (codigoRaw) => {
@@ -147,6 +186,34 @@ function iniciarLeitorCodigoBarras() {
         return lista;
     }
 
+    async function sincronizarSaldoProdutoComLotes(produtoId, headers, saldoFallback = null) {
+        const respLotes = await fetch(
+            `${SUPABASE_URL}/rest/v1/lotes_produto?select=quantidade_atual,numero_lote,validade&produto_id=eq.${encodeURIComponent(String(produtoId))}&quantidade_atual=gt.0&order=validade.asc.nullslast,id.asc`,
+            { headers }
+        );
+        if (!respLotes.ok) return saldoFallback;
+        const lotesAtivos = await respLotes.json();
+        if (!Array.isArray(lotesAtivos)) return saldoFallback;
+
+        const somaLotes = lotesAtivos.reduce((acc, item) => acc + (Number(item.quantidade_atual) || 0), 0);
+        const novoSaldo = lotesAtivos.length > 0 ? somaLotes : (saldoFallback ?? 0);
+        const lotePrincipal = lotesAtivos[0] || null;
+
+        const patchProd = { quantidade: novoSaldo };
+        if (lotePrincipal) {
+            patchProd.numero_lote = lotePrincipal.numero_lote || null;
+            if (lotePrincipal.validade) patchProd.validade = lotePrincipal.validade;
+        }
+
+        await fetch(`${SUPABASE_URL}/rest/v1/produtos?id=eq.${encodeURIComponent(String(produtoId))}`, {
+            method: 'PATCH',
+            headers,
+            body: JSON.stringify(patchProd)
+        }).catch(() => {});
+
+        return novoSaldo;
+    }
+
     async function atualizarOpcoesLoteSaida(produtoId, loteSelecionado = '') {
         if (!ehSaida()) {
             selectLoteSaidaEl.style.display = 'none';
@@ -155,7 +222,7 @@ function iniciarLeitorCodigoBarras() {
         }
         selectLoteSaidaEl.style.display = 'inline-block';
         campoLoteEl.style.display = 'none';
-        const authToken = localStorage.getItem('tokenEstoque') || SUPABASE_KEY;
+        const authToken = obterTokenValido();
         const lotes = produtoId ? await carregarLotesDoProduto(produtoId, authToken) : [];
         selectLoteSaidaEl.replaceChildren(h('option', { value: '', text: 'Saída automática (validade/lote)' }));
         lotes.forEach((lote) => {
@@ -277,7 +344,7 @@ function iniciarLeitorCodigoBarras() {
             formAlvo.dataset.modo = 'saida';
             resetarLeitor();
             agendarSincronizacaoVisibilidade('saida');
-        } else if (id === 'btn-cadastrar' || /cadastrar\s+produto/i.test(txt) || alvo.classList.contains('editar')) {
+        } else if (id === 'btn-cadastrar' || id === 'btn-cadastro' || /cadastrar\s+produto/i.test(txt) || alvo.classList.contains('editar')) {
             delete formAlvo.dataset.modo;
             resetarLeitor();
             box.style.display = 'none';
@@ -326,7 +393,7 @@ function iniciarLeitorCodigoBarras() {
             return;
         }
         try {
-            const authToken = localStorage.getItem('tokenEstoque') || SUPABASE_KEY;
+            const authToken = obterTokenValido();
             const prod = await buscarProdutoPorNomeOuId(nomeProd, authToken);
             await atualizarOpcoesLoteSaida(prod?.id || '');
         } catch (_) {}
@@ -335,19 +402,54 @@ function iniciarLeitorCodigoBarras() {
     async function salvarEntradaLoteNoBanco(it, headers, dadosExtra) {
         const codigoLote = limpar(it.codigo_barras || document.getElementById('codigo-barras')?.value || '');
         const numeroLote = limpar(it.numero_lote || dadosExtra.numero_lote || '');
-        const validadeLote = limpar(dadosExtra.validade || '');
+        const validadeLote = normalizarValidade(dadosExtra.validade || '');
         const seiLote = limpar(dadosExtra.sei || '');
         const empenhoLote = limpar(dadosExtra.empenho || '');
+        const qtdEntrada = Number(it.qtd) || 0;
+
+        if (numeroLote) {
+            const respExistente = await fetch(
+                `${SUPABASE_URL}/rest/v1/lotes_produto?select=*&produto_id=eq.${encodeURIComponent(String(it.id))}&numero_lote=eq.${encodeURIComponent(numeroLote)}&limit=1`,
+                { headers }
+            );
+            if (respExistente.ok) {
+                const existentes = await respExistente.json();
+                const loteMesmoNumero = Array.isArray(existentes) ? existentes.at(0) : null;
+                if (loteMesmoNumero?.id) {
+                    const novaInicial = (Number(loteMesmoNumero.quantidade_inicial) || 0) + qtdEntrada;
+                    const novaAtual = (Number(loteMesmoNumero.quantidade_atual) || 0) + qtdEntrada;
+                    const respPatch = await fetch(
+                        `${SUPABASE_URL}/rest/v1/lotes_produto?id=eq.${encodeURIComponent(String(loteMesmoNumero.id))}`,
+                        {
+                            method: 'PATCH',
+                            headers,
+                            body: JSON.stringify({
+                                codigo_barras: codigoLote || loteMesmoNumero.codigo_barras || null,
+                                validade: validadeLote || loteMesmoNumero.validade || null,
+                                sei: seiLote || loteMesmoNumero.sei || null,
+                                empenho: empenhoLote || loteMesmoNumero.empenho || null,
+                                quantidade_inicial: novaInicial,
+                                quantidade_atual: novaAtual
+                            })
+                        }
+                    );
+                    if (!respPatch.ok) {
+                        throw new Error(`Erro ao atualizar lote "${numeroLote}" de "${it.produto}" (${respPatch.status}).`);
+                    }
+                    return;
+                }
+            }
+        }
 
         const payload = {
-            produto_id: String(it.id),
+            produto_id: formatarProdutoId(it.id),
             codigo_barras: codigoLote || null,
             numero_lote: numeroLote || null,
             validade: validadeLote || null,
             sei: seiLote || null,
             empenho: empenhoLote || null,
-            quantidade_inicial: Number(it.qtd) || 0,
-            quantidade_atual: Number(it.qtd) || 0
+            quantidade_inicial: qtdEntrada,
+            quantidade_atual: qtdEntrada
         };
 
         const respLote = await fetch(`${SUPABASE_URL}/rest/v1/lotes_produto`, {
@@ -357,7 +459,8 @@ function iniciarLeitorCodigoBarras() {
         });
 
         if (!respLote.ok) {
-            throw new Error(`Erro ao salvar lote de "${it.produto}" (${respLote.status}).`);
+            const detalhe = await respLote.text().catch(() => '');
+            throw new Error(`Erro ao salvar lote de "${it.produto}" (${respLote.status}): ${detalhe}`);
         }
     }
 
@@ -407,12 +510,33 @@ function iniciarLeitorCodigoBarras() {
         return lotesBaixados;
     }
 
+    async function inserirEntregaComFallbackColunas(payloadBase, headers) {
+        let payloadAtual = { ...payloadBase };
+        for (let tentativa = 0; tentativa < 3; tentativa++) {
+            const res = await fetch(`${SUPABASE_URL}/rest/v1/entregas_unidade`, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify(payloadAtual)
+            });
+            if (res.ok) return res;
+
+            const erroTxt = await res.text().catch(() => '');
+            if (res.status === 400 && /lote_id|numero_lote/i.test(erroTxt)) {
+                if (/lote_id/i.test(erroTxt)) delete payloadAtual.lote_id;
+                if (/numero_lote/i.test(erroTxt)) delete payloadAtual.numero_lote;
+                continue;
+            }
+            throw new Error(`Erro ao salvar entrega (${res.status}): ${erroTxt}`);
+        }
+        throw new Error('Não foi possível salvar a entrega na tabela entregas_unidade.');
+    }
+
     async function confirmarSaidaPendente(entregaId) {
         if (!ehAprovadorSaida()) {
             alert('Apenas usuários aprovadores podem confirmar saídas pendentes.');
             return;
         }
-        const authToken = localStorage.getItem('tokenEstoque') || SUPABASE_KEY;
+        const authToken = obterTokenValido();
         const headers = {
             apikey: SUPABASE_KEY,
             Authorization: `Bearer ${authToken}`,
@@ -430,12 +554,14 @@ function iniciarLeitorCodigoBarras() {
         if (!prod) throw new Error(`Produto "${entrega.material}" não encontrado.`);
 
         const qtdSaida = Number(entrega.quantidade_entregue) || 0;
-        const saldoAtual = Number(prod.quantidade) || 0;
-        if (saldoAtual < qtdSaida) {
-            alert(`Saldo insuficiente para "${prod.produto}". Atual: ${saldoAtual}, Solicitado: ${qtdSaida}.`);
+        const lotesAtuais = await carregarLotesDoProduto(prod.id, authToken);
+        const somaLotes = lotesAtuais.reduce((acc, l) => acc + (Number(l.quantidade_atual) || 0), 0);
+        const saldoBase = lotesAtuais.length > 0 ? somaLotes : (Number(prod.quantidade) || 0);
+
+        if (saldoBase < qtdSaida) {
+            alert(`Saldo insuficiente para "${prod.produto}". Atual no banco: ${saldoBase}, Solicitado: ${qtdSaida}.`);
             return;
         }
-        const novaQtd = Math.max(0, saldoAtual - qtdSaida);
 
         const loteSalvoEntrega = limpar(entrega.numero_lote || entrega.lote || prod.numero_lote || '');
         const loteIdSalvo = limpar(entrega.lote_id || '');
@@ -455,23 +581,18 @@ function iniciarLeitorCodigoBarras() {
             throw new Error('O Supabase bloqueou a atualização da saída pendente (RLS). Rode o SQL de política UPDATE na tabela entregas_unidade.');
         }
 
-        const respPatchProd = await fetch(`${SUPABASE_URL}/rest/v1/produtos?id=eq.${encodeURIComponent(prod.id)}`, {
-            method: 'PATCH',
-            headers,
-            body: JSON.stringify({ quantidade: novaQtd })
-        });
-        if (!respPatchProd.ok) throw new Error(`Erro ao atualizar saldo de "${prod.produto}".`);
-
         const baixados = await baixarLotesNaSaida(
             { id: prod.id, produto: prod.produto, qtd: qtdSaida, loteId: loteIdSalvo, numero_lote: loteSalvoEntrega },
             headers
         );
 
+        const novaQtd = await sincronizarSaldoProdutoComLotes(prod.id, headers, Math.max(0, saldoBase - qtdSaida));
+
         const loteComprovante = baixados.length ? baixados.join(', ') : loteSalvoEntrega;
         const detalheLote = loteComprovante ? ` [Lote: ${loteComprovante}]` : '';
         await registrarHistoricoEstoque(
             'Movimentação',
-            `Saída CONFIRMADA por ${aprovador}: ${qtdSaida} em "${prod.produto}"${detalheLote} (saldo: ${saldoAtual} -> ${novaQtd}).`
+            `Saída CONFIRMADA por ${aprovador}: ${qtdSaida} em "${prod.produto}"${detalheLote} (saldo: ${saldoBase} -> ${novaQtd}).`
         );
 
         if (typeof gerarComprovanteSaida === 'function') {
@@ -487,6 +608,9 @@ function iniciarLeitorCodigoBarras() {
 
         if (typeof buscarProdutos === 'function') {
             await buscarProdutos(true);
+        }
+        if (typeof atualizarSeloSaidasPendentes === 'function') {
+            await atualizarSeloSaidasPendentes();
         }
     }
 
@@ -504,19 +628,21 @@ function iniciarLeitorCodigoBarras() {
             return;
         }
         try {
-            const authToken = localStorage.getItem('tokenEstoque') || SUPABASE_KEY;
+            const authToken = obterTokenValido();
             const encontrado = await buscarProdutoPorNomeOuId(nomeProduto, authToken);
             if (!encontrado) {
                 alert(`Produto "${nomeProduto}" não encontrado.`);
                 return;
             }
-            const disponivel = Number(encontrado.quantidade) || 0;
+            const lotesProd = await carregarLotesDoProduto(encontrado.id, authToken);
+            const somaLotes = lotesProd.reduce((acc, l) => acc + (Number(l.quantidade_atual) || 0), 0);
+            const disponivel = lotesProd.length > 0 ? somaLotes : (Number(encontrado.quantidade) || 0);
+
             let loteIdSel = '';
             let numLoteDigitado = limpar(campoLoteEl.value || encontrado.numero_lote || '');
             let maxLoteAtual = disponivel;
 
             if (ehSaida()) {
-                const lotesProd = await carregarLotesDoProduto(encontrado.id, authToken);
                 await atualizarOpcoesLoteSaida(encontrado.id, selectLoteSaidaEl.value);
                 loteIdSel = limpar(selectLoteSaidaEl.value);
                 if (loteIdSel) {
@@ -541,6 +667,7 @@ function iniciarLeitorCodigoBarras() {
                 id: encontrado.id,
                 chave,
                 produto: encontrado.produto || '',
+                un_medida: encontrado.un_medida || '',
                 estoque: disponivel,
                 maxLote: maxLoteAtual,
                 qtd: novaQtd,
@@ -573,7 +700,7 @@ function iniciarLeitorCodigoBarras() {
             return;
         }
         btnAplicar.disabled = true;
-        const authToken = localStorage.getItem('tokenEstoque') || SUPABASE_KEY;
+        const authToken = obterTokenValido();
         const headers = {
             apikey: SUPABASE_KEY,
             Authorization: `Bearer ${authToken}`,
@@ -595,54 +722,52 @@ function iniciarLeitorCodigoBarras() {
 
         try {
             for (const it of fila.values()) {
-                const nova = saida
-                    ? (saidaPendente ? it.estoque : Math.max(0, it.estoque - it.qtd))
-                    : it.estoque + it.qtd;
+                const lotesBanco = await carregarLotesDoProduto(it.id, authToken);
+                const somaBanco = lotesBanco.reduce((acc, l) => acc + (Number(l.quantidade_atual) || 0), 0);
+                const saldoAtualBanco = lotesBanco.length > 0 ? somaBanco : it.estoque;
 
-                if (!saidaPendente) {
-                    const resp = await fetch(`${SUPABASE_URL}/rest/v1/produtos?id=eq.${encodeURIComponent(it.id)}`, {
-                        method: 'PATCH',
-                        headers,
-                        body: JSON.stringify({ quantidade: nova })
-                    });
-                    if (!resp.ok) throw new Error(`Erro ao atualizar "${it.produto}" (${resp.status}).`);
+                if (saida && saldoAtualBanco < it.qtd) {
+                    throw new Error(`Saldo insuficiente no banco para "${it.produto}". Disponível: ${saldoAtualBanco}, Solicitado: ${it.qtd}.`);
                 }
 
                 let loteTextoComprovante = limpar(it.numero_lote);
+                let novaQtd = saldoAtualBanco;
+
                 if (saida) {
                     if (!saidaPendente) {
                         const baixados = await baixarLotesNaSaida(it, headers);
                         if (baixados.length) loteTextoComprovante = baixados.join(', ');
+                        novaQtd = await sincronizarSaldoProdutoComLotes(it.id, headers, Math.max(0, saldoAtualBanco - it.qtd));
                     }
+
                     const payloadEntrega = {
                         unidade_id: unidadeIdSaida,
                         competencia,
                         material: it.produto,
-                        unidade_medida: '',
+                        unidade_medida: it.un_medida || '',
                         quantidade_entregue: it.qtd,
                         responsavel: operador,
                         status_aprovacao: saidaPendente ? 'pendente' : 'aprovado',
-                        aprovado_por: saidaPendente ? null : operador
+                        aprovado_por: saidaPendente ? null : operador,
+                        lote_id: it.loteId ? formatarProdutoId(it.loteId) : null,
+                        numero_lote: loteTextoComprovante || null
                     };
-                    const resEntrega = await fetch(`${SUPABASE_URL}/rest/v1/entregas_unidade`, {
-                        method: 'POST',
-                        headers,
-                        body: JSON.stringify(payloadEntrega)
-                    });
-                    if (!resEntrega.ok) throw new Error(`Erro ao salvar entrega de "${it.produto}" (${resEntrega.status}).`);
+
+                    const resEntrega = await inserirEntregaComFallbackColunas(payloadEntrega, headers);
                     const salvosEntrega = await resEntrega.json();
                     const registroEntrega = (Array.isArray(salvosEntrega) && salvosEntrega.at(0)) || {};
                     if (!primeiroRegistro.id) primeiroRegistro = registroEntrega;
                     itensComprovante.push({ material: it.produto, quantidade: it.qtd, numero_lote: loteTextoComprovante, lote: loteTextoComprovante });
                 } else {
                     await salvarEntradaLoteNoBanco(it, headers, dadosExtraEntrada);
+                    novaQtd = await sincronizarSaldoProdutoComLotes(it.id, headers, saldoAtualBanco + it.qtd);
                 }
 
                 const detalheLote = loteTextoComprovante ? ` [Lote: ${loteTextoComprovante}]` : '';
                 const tipoHist = saidaPendente ? 'Saída Pendente' : 'Movimentação';
                 const textoHist = saidaPendente
-                    ? `Saída PENDENTE de confirmação (${operador}): ${it.qtd} em "${it.produto}"${detalheLote}${unidadeNomeSaida ? ` -> ${unidadeNomeSaida}` : ''} (saldo mantido em ${it.estoque}).`
-                    : `${saida ? 'Saída' : 'Entrada'} de ${it.qtd} em "${it.produto}"${detalheLote}${saida && unidadeNomeSaida ? ` -> ${unidadeNomeSaida}` : ''} (saldo: ${it.estoque} -> ${nova}).`;
+                    ? `Saída PENDENTE de confirmação (${operador}): ${it.qtd} em "${it.produto}"${detalheLote}${unidadeNomeSaida ? ` -> ${unidadeNomeSaida}` : ''} (saldo mantido em ${saldoAtualBanco}).`
+                    : `${saida ? 'Saída' : 'Entrada'} de ${it.qtd} em "${it.produto}"${detalheLote}${saida && unidadeNomeSaida ? ` -> ${unidadeNomeSaida}` : ''} (saldo: ${saldoAtualBanco} -> ${novaQtd}).`;
                 const historicoRegistrado = await registrarHistoricoEstoque(tipoHist, textoHist);
 
                 if (!historicoRegistrado) {
@@ -665,9 +790,16 @@ function iniciarLeitorCodigoBarras() {
                 });
             }
 
-            await new Promise((resolve) => setTimeout(resolve, 450));
             resetarLeitor();
-            location.reload();
+            if (typeof secaoCadastro !== 'undefined' && secaoCadastro) {
+                secaoCadastro.style.display = 'none';
+            }
+            if (typeof buscarProdutos === 'function') {
+                await buscarProdutos(true);
+            }
+            if (typeof atualizarSeloSaidasPendentes === 'function') {
+                await atualizarSeloSaidasPendentes();
+            }
         } catch (err) {
             alert(err.message);
         } finally {
@@ -684,7 +816,7 @@ function iniciarLeitorCodigoBarras() {
         const inputProduto = document.getElementById('produto');
         const inputQtd = document.getElementById('quantidade');
         const filtro = montarFiltroCodigo(codigo);
-        const authToken = localStorage.getItem('tokenEstoque') || SUPABASE_KEY;
+        const authToken = obterTokenValido();
 
         try {
             let encontrado = null;
@@ -729,7 +861,10 @@ function iniciarLeitorCodigoBarras() {
                 return;
             }
 
-            const disponivel = Number(encontrado.quantidade) || 0;
+            const lotesProd = await carregarLotesDoProduto(encontrado.id, authToken);
+            const somaLotes = lotesProd.reduce((acc, l) => acc + (Number(l.quantidade_atual) || 0), 0);
+            const disponivel = lotesProd.length > 0 ? somaLotes : (Number(encontrado.quantidade) || 0);
+
             const numLoteBipe = limpar(loteBipado?.numero_lote || campoLoteEl.value || encontrado.numero_lote || '');
             const loteIdBipe = loteBipado?.id ? String(loteBipado.id) : '';
             const maxLoteBipe = loteBipado ? (Number(loteBipado.quantidade_atual) || disponivel) : disponivel;
@@ -771,6 +906,7 @@ function iniciarLeitorCodigoBarras() {
                     id: encontrado.id,
                     chave,
                     produto: encontrado.produto || '',
+                    un_medida: encontrado.un_medida || '',
                     estoque: disponivel,
                     maxLote: maxLoteBipe,
                     qtd: 1,
@@ -1103,6 +1239,7 @@ function iniciarLeitorCodigoBarras() {
         });
 
         document.getElementById('fecharForm')?.addEventListener('click', fecharCamera);
+        document.getElementById('btn-fechar-form')?.addEventListener('click', fecharCamera);
         formAlvo.addEventListener('reset', fecharCamera);
 
         inputCodigo.insertAdjacentElement('afterend', boxCamera);

@@ -1,486 +1,398 @@
-let resumoGeralBanco = null;
+let listaProdutosCache = [];
+let listaLotesCache = [];
 
 function obterTokenValidoTabela() {
-    const rawToken = localStorage.getItem('tokenEstoque') || (typeof token !== 'undefined' ? token : '');
-    if (rawToken && rawToken !== 'null' && rawToken !== 'undefined' && rawToken.split('.').length === 3) {
-        try {
-            const payload = JSON.parse(atob(rawToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
-            if (!payload.exp || (payload.exp * 1000) > Date.now()) {
-                return rawToken;
+    const tokenBruto = (
+        localStorage.getItem('tokenEstoque')
+        || (typeof token !== 'undefined' && token ? token : '')
+    ).trim();
+
+    if (!tokenBruto || tokenBruto === 'undefined' || tokenBruto === 'null') {
+        return null;
+    }
+
+    const partes = tokenBruto.split('.');
+    if (partes.length !== 3) {
+        return null;
+    }
+
+    try {
+        const base64 = partes[1].replace(/-/g, '+').replace(/_/g, '/');
+        const payload = JSON.parse(atob(base64));
+        if (payload.exp && payload.exp * 1000 <= Date.now()) {
+            return null;
+        }
+        return tokenBruto;
+    } catch (e) {
+        return null;
+    }
+}
+
+function obterHeadersTabela(extra = {}) {
+    const tokenValido = obterTokenValidoTabela();
+    const bearer = tokenValido || SUPABASE_KEY;
+
+    const headers = {
+        apikey: SUPABASE_KEY,
+        Authorization: `Bearer ${bearer}`
+    };
+
+    if (typeof extra === 'string' && extra.trim()) {
+        headers.Prefer = extra.trim();
+    } else if (extra && typeof extra === 'object') {
+        Object.assign(headers, extra);
+    }
+
+    return headers;
+}
+
+function escaparHtmlTabela(valor) {
+    return String(valor ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function obterNomeProdutoRegistro(p) {
+    return String(p?.produto ?? p?.nome ?? '').trim();
+}
+
+function obterUnidadeProdutoRegistro(p) {
+    return String(p?.un_medida ?? p?.unidade ?? 'UN').trim();
+}
+
+function produtoEstaVencido(validadeStr) {
+    if (!validadeStr) return false;
+    const limpa = String(validadeStr).trim().slice(0, 10);
+    const match = limpa.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!match) return false;
+
+    const dataValidade = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 23, 59, 59);
+    return dataValidade < new Date();
+}
+
+function calcularStatusProduto(produto) {
+    const qtd = Number(produto.quantidade) || 0;
+    const minimo = Number(produto.estoque_minimo) || 0;
+
+    if (produtoEstaVencido(produto.validade)) {
+        return { codigo: 'vencido', rotulo: 'Vencido', classe: 'status-vencido' };
+    }
+    if (qtd <= 0) {
+        return { codigo: 'zerado', rotulo: 'Sem Estoque', classe: 'status-zerado' };
+    }
+    if (qtd <= minimo) {
+        return { codigo: 'baixo', rotulo: 'Estoque Baixo', classe: 'status-baixo' };
+    }
+    return { codigo: 'normal', rotulo: 'Normal', classe: 'status-normal' };
+}
+
+function atualizarCardsResumo(produtos) {
+    const totalProdutos = produtos.length;
+    let totalEstoqueBaixo = 0;
+    let totalVencidos = 0;
+
+    for (const p of produtos) {
+        const status = calcularStatusProduto(p);
+        if (status.codigo === 'vencido') {
+            totalVencidos++;
+        } else if (status.codigo === 'baixo' || status.codigo === 'zerado') {
+            totalEstoqueBaixo++;
+        }
+    }
+
+    const elTotal = document.getElementById('total-produtos')
+        || document.querySelector('[data-card="total-produtos"]');
+    if (elTotal) elTotal.textContent = String(totalProdutos);
+
+    const elBaixo = document.getElementById('estoque-baixo')
+        || document.querySelector('[data-card="estoque-baixo"]');
+    if (elBaixo) elBaixo.textContent = String(totalEstoqueBaixo);
+
+    const elVencidos = document.getElementById('produtos-vencidos')
+        || document.querySelector('[data-card="produtos-vencidos"]');
+    if (elVencidos) elVencidos.textContent = String(totalVencidos);
+}
+
+function atualizarContadorRegistros(exibidos, total) {
+    const elContador = typeof totalRegistros !== 'undefined' && totalRegistros
+        ? totalRegistros
+        : document.querySelector('.total-registros');
+
+    if (elContador) {
+        elContador.textContent = exibidos === total
+            ? `Exibindo ${total} registro${total === 1 ? '' : 's'}`
+            : `Exibindo ${exibidos} de ${total} registro${total === 1 ? '' : 's'}`;
+    }
+}
+
+function renderizarLinhasTabela(produtos) {
+    const tbody = typeof tabelaCorpo !== 'undefined' && tabelaCorpo
+        ? tabelaCorpo
+        : document.getElementById('tabela-corpo');
+
+    if (!tbody) return;
+
+    const termoBusca = (
+        (typeof inputBusca !== 'undefined' && inputBusca ? inputBusca.value : document.getElementById('id-nome')?.value) || ''
+    ).trim().toLowerCase();
+
+    const statusFiltro = (
+        (typeof filtroStatus !== 'undefined' && filtroStatus ? filtroStatus.value : document.getElementById('filtro-status')?.value) || 'todos'
+    ).trim().toLowerCase();
+
+    const filtrados = produtos.filter((p) => {
+        const statusObj = calcularStatusProduto(p);
+
+        if (statusFiltro && statusFiltro !== 'todos') {
+            if (statusFiltro === 'baixo' && statusObj.codigo !== 'baixo' && statusObj.codigo !== 'zerado') {
+                return false;
             }
-        } catch (_) {}
+            if (statusFiltro === 'vencido' && statusObj.codigo !== 'vencido') {
+                return false;
+            }
+            if (statusFiltro === 'normal' && statusObj.codigo !== 'normal') {
+                return false;
+            }
+        }
+
+        if (termoBusca) {
+            const lotesDoProduto = Array.isArray(p._lotes)
+                ? p._lotes.map(l => String(l.numero_lote || '')).join(' ')
+                : '';
+
+            const textoPesquisavel = [
+                p.id,
+                obterNomeProdutoRegistro(p),
+                p.patrimonio,
+                p.categoria,
+                p.localizacao,
+                p.numero_lote,
+                p.codigo_barras,
+                lotesDoProduto
+            ].map(v => String(v ?? '').toLowerCase()).join(' ');
+
+            if (!textoPesquisavel.includes(termoBusca)) {
+                return false;
+            }
+        }
+
+        return true;
+    });
+
+    atualizarContadorRegistros(filtrados.length, produtos.length);
+
+    if (filtrados.length === 0) {
+        tbody.innerHTML = `
+            <tr>
+                <td colspan="9" style="text-align:center;padding:1.5rem;color:#64748b;">
+                    Nenhum produto encontrado para o filtro aplicado.
+                </td>
+            </tr>
+        `;
+        return;
     }
-    return SUPABASE_KEY;
-}
 
-function normalizarTextoBusca(texto) {
-    return String(texto || '')
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .toLowerCase()
-        .trim();
-}
+    tbody.innerHTML = filtrados.map((p) => {
+        const statusObj = calcularStatusProduto(p);
+        const nomeExibicao = obterNomeProdutoRegistro(p) || '-';
+        const unidadeExibicao = obterUnidadeProdutoRegistro(p);
+        const qtdLotes = Array.isArray(p._lotes) ? p._lotes.length : 0;
+        const badgeLote = qtdLotes > 1
+            ? `<small style="display:block;color:#475569;">${qtdLotes} lotes ativos</small>`
+            : (p.numero_lote ? `<small style="display:block;color:#475569;">Lote: ${escaparHtmlTabela(p.numero_lote)}</small>` : '');
 
-function obterInfoValidadeTabela(validadeStr) {
-    if (!validadeStr) return { vencido: false, diasVencido: 0 };
-    const limpo = String(validadeStr).trim();
-    if (!limpo || /indeterminado/i.test(limpo)) return { vencido: false, diasVencido: 0 };
-    let dia, mes, ano;
-    const matchBR = limpo.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
-    const matchISO = limpo.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
-    if (matchBR) {
-        dia = parseInt(matchBR[1], 10);
-        mes = parseInt(matchBR[2], 10);
-        ano = parseInt(matchBR[3], 10);
-        if (ano < 100) ano += 2000;
-    } else if (matchISO) {
-        ano = parseInt(matchISO[1], 10);
-        mes = parseInt(matchISO[2], 10);
-        dia = parseInt(matchISO[3], 10);
-    } else {
-        return { vencido: false, diasVencido: 0 };
-    }
-    const dataValidade = new Date(ano, mes - 1, dia);
-    dataValidade.setHours(0, 0, 0, 0);
-    if (isNaN(dataValidade.getTime())) return { vencido: false, diasVencido: 0 };
-    const hoje = new Date();
-    hoje.setHours(0, 0, 0, 0);
-    const diffDias = Math.floor((hoje.getTime() - dataValidade.getTime()) / (1000 * 60 * 60 * 24));
-    return { vencido: diffDias > 0, diasVencido: diffDias };
-}
+        return `
+            <tr data-produto-id="${escaparHtmlTabela(p.id)}">
+                <td>${escaparHtmlTabela(p.id)}</td>
+                <td>
+                    <strong>${escaparHtmlTabela(nomeExibicao)}</strong>
+                    ${badgeLote}
+                </td>
+                <td>${escaparHtmlTabela(p.patrimonio || '-')}</td>
+                <td>${escaparHtmlTabela(p.categoria || '-')}</td>
+                <td>${escaparHtmlTabela(p.localizacao || '-')}</td>
+                <td><strong>${escaparHtmlTabela(p.quantidade ?? 0)}</strong></td>
+                <td>${escaparHtmlTabela(unidadeExibicao)}</td>
+                <td><span class="badge-status ${statusObj.classe}">${statusObj.rotulo}</span></td>
+                <td class="acoes-tabela">
+                    <button type="button" class="btn-editar-produto" data-id="${escaparHtmlTabela(p.id)}" title="Editar">Editar</button>
+                    <button type="button" class="btn-excluir-produto" data-id="${escaparHtmlTabela(p.id)}" title="Excluir">Excluir</button>
+                </td>
+            </tr>
+        `;
+    }).join('');
 
-function verificarProdutoVencido(validadeStr) {
-    return obterInfoValidadeTabela(validadeStr).vencido;
-}
+    tbody.querySelectorAll('.btn-editar-produto').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const id = btn.getAttribute('data-id');
+            const prod = listaProdutosCache.find(item => String(item.id) === String(id));
+            if (prod && typeof iniciarEdicaoProduto === 'function') {
+                iniciarEdicaoProduto(prod);
+            }
+        });
+    });
 
-function atualizarCardsResumo(lista) {
-    const cards = document.querySelectorAll('.resumo-cards .card');
-    if (!cards || cards.length === 0) return;
-
-    if (!resumoGeralBanco) return;
-
-    const dadosCards = [
-        { valor: resumoGeralBanco.totalProdutos, detalhe: 'Total de produtos cadastrados' },
-        { valor: resumoGeralBanco.estoqueBaixo, detalhe: 'Abaixo ou no limite mínimo' },
-        { valor: totalEntradasMes, detalhe: 'Unidades que entraram no mês' },
-        { valor: totalSaidasMes, detalhe: 'Unidades que saíram no mês' },
-        { valor: resumoGeralBanco.totalVencidos, detalhe: resumoGeralBanco.totalVencidos === 1 ? '1 produto com validade expirada' : 'Produtos com validade expirada' }
-    ];
-
-    cards.forEach((card, indice) => {
-        if (!dadosCards[indice]) return;
-        const valorEl = card.querySelector('.card-valor');
-        const detalheEl = card.querySelector('.card-detalhe');
-        if (valorEl) valorEl.textContent = dadosCards[indice].valor;
-        if (detalheEl) detalheEl.textContent = dadosCards[indice].detalhe;
+    tbody.querySelectorAll('.btn-excluir-produto').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const id = btn.getAttribute('data-id');
+            const prod = listaProdutosCache.find(item => String(item.id) === String(id));
+            if (prod && typeof excluirProdutoPorId === 'function') {
+                excluirProdutoPorId(prod);
+            }
+        });
     });
 }
 
-function iniciarTabelaProdutos() {
-    const LIMITE_ULTIMOS_30 = 30;
-    let produtosCache = [];
-    let lotesPorProdutoCache = new Map();
-    let listaAtualRenderizada = [];
-    let limiteTabela = LIMITE_ULTIMOS_30;
-    let ultimaLista = [];
+async function sincronizarSaldosDivergentes(produtosParaSincronizar) {
+    if (!Array.isArray(produtosParaSincronizar) || produtosParaSincronizar.length === 0) return;
 
-    function montarHeadersSupabase() {
-        return {
-            'Content-Type': 'application/json',
-            'apikey': SUPABASE_KEY,
-            'Authorization': `Bearer ${obterTokenValidoTabela()}`
-        };
+    const headers = obterHeadersTabela({
+        'Content-Type': 'application/json',
+        Prefer: 'return=minimal'
+    });
+
+    for (const item of produtosParaSincronizar) {
+        const patch = { quantidade: item.quantidade };
+        if (item.numero_lote !== undefined) patch.numero_lote = item.numero_lote;
+        if (item.validade !== undefined) patch.validade = item.validade;
+
+        await fetch(`${SUPABASE_URL}/rest/v1/produtos?id=eq.${encodeURIComponent(String(item.id))}`, {
+            method: 'PATCH',
+            headers,
+            body: JSON.stringify(patch)
+        }).catch(() => {});
     }
-
-    function parseDataValidadeTimestamp(validadeStr) {
-        if (!validadeStr) return null;
-        const limpo = String(validadeStr).trim();
-        if (!limpo || /indeterminado/i.test(limpo)) return null;
-        let dia, mes, ano;
-        const matchBR = limpo.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
-        const matchISO = limpo.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
-        if (matchBR) {
-            dia = parseInt(matchBR[1], 10);
-            mes = parseInt(matchBR[2], 10);
-            ano = parseInt(matchBR[3], 10);
-            if (ano < 100) ano += 2000;
-        } else if (matchISO) {
-            ano = parseInt(matchISO[1], 10);
-            mes = parseInt(matchISO[2], 10);
-            dia = parseInt(matchISO[3], 10);
-        } else {
-            return null;
-        }
-        const data = new Date(ano, mes - 1, dia);
-        data.setHours(0, 0, 0, 0);
-        return isNaN(data.getTime()) ? null : data.getTime();
-    }
-
-    async function sincronizarSaldosLotesNoBanco(listaProdutos, todosLotesRaw) {
-        if (!Array.isArray(listaProdutos) || !Array.isArray(todosLotesRaw)) return false;
-
-        const headersPatch = {
-            ...montarHeadersSupabase(),
-            'Prefer': 'return=minimal'
-        };
-
-        const lotesPorProd = new Map();
-        todosLotesRaw.forEach((l) => {
-            const pid = String(l.produto_id ?? '').trim();
-            if (!pid) return;
-            if (!lotesPorProd.has(pid)) lotesPorProd.set(pid, []);
-            lotesPorProd.get(pid).push(l);
-        });
-
-        let houveAlteracao = false;
-
-        for (const prod of listaProdutos) {
-            const pid = String(prod.id ?? '').trim();
-            if (!pid) continue;
-            const qtdRealBanco = Math.max(0, Number(prod.quantidade ?? 0));
-            const lotesDoProd = lotesPorProd.get(pid) || [];
-            if (lotesDoProd.length === 0) continue;
-
-            const lotesAtivos = lotesDoProd.filter((l) => Number(l.quantidade_atual ?? 0) > 0);
-            const somaAtivos = lotesAtivos.reduce((acc, l) => acc + Number(l.quantidade_atual ?? 0), 0);
-
-            if (qtdRealBanco === 0 && somaAtivos > 0) {
-                for (const l of lotesAtivos) {
-                    const r = await fetch(`${SUPABASE_URL}/rest/v1/lotes_produto?id=eq.${encodeURIComponent(l.id)}`, {
-                        method: 'PATCH',
-                        headers: headersPatch,
-                        body: JSON.stringify({ quantidade_atual: 0 })
-                    });
-                    if (r.ok) {
-                        l.quantidade_atual = 0;
-                        houveAlteracao = true;
-                    }
-                }
-            } else if (qtdRealBanco > 0 && lotesAtivos.length === 1 && somaAtivos !== qtdRealBanco) {
-                const unico = lotesAtivos[0];
-                const r = await fetch(`${SUPABASE_URL}/rest/v1/lotes_produto?id=eq.${encodeURIComponent(unico.id)}`, {
-                    method: 'PATCH',
-                    headers: headersPatch,
-                    body: JSON.stringify({ quantidade_atual: qtdRealBanco })
-                });
-                if (r.ok) {
-                    unico.quantidade_atual = qtdRealBanco;
-                    houveAlteracao = true;
-                }
-            } else if (qtdRealBanco > 0 && lotesAtivos.length === 0 && lotesDoProd.length > 0) {
-                const maisRecente = [...lotesDoProd].sort((a, b) => Number(b.id ?? 0) - Number(a.id ?? 0))[0];
-                const r = await fetch(`${SUPABASE_URL}/rest/v1/lotes_produto?id=eq.${encodeURIComponent(maisRecente.id)}`, {
-                    method: 'PATCH',
-                    headers: headersPatch,
-                    body: JSON.stringify({ quantidade_atual: qtdRealBanco })
-                });
-                if (r.ok) {
-                    maisRecente.quantidade_atual = qtdRealBanco;
-                    houveAlteracao = true;
-                }
-            }
-        }
-
-        return houveAlteracao;
-    }
-
-    function montarRotuloLoteTabela(lote) {
-        if (!lote) return '';
-        const partes = [];
-        const numLote = String(lote.numero_lote || '').trim();
-        const qtdLote = Number(lote.quantidade_atual ?? 0);
-        if (numLote) {
-            partes.push(qtdLote > 0 ? `Lote: ${numLote} (${qtdLote})` : `Lote: ${numLote}`);
-        } else if (lote.id !== undefined && lote.id !== null) {
-            partes.push(`Lote #${lote.id}${qtdLote > 0 ? ` (${qtdLote})` : ''}`);
-        }
-        if (lote.validade) partes.push(`Val: ${lote.validade}`);
-        return partes.join(' | ');
-    }
-
-    function montarMapaLotesTabela(linhas) {
-        const mapa = new Map();
-        if (!Array.isArray(linhas)) return mapa;
-
-        linhas.forEach((lote) => {
-            const prodId = String(lote.produto_id ?? '').trim();
-            if (!prodId) return;
-            const atual = mapa.get(prodId) || { validadeProxima: '', menorData: Infinity, qtdLotes: 0, lotesLista: [] };
-            atual.qtdLotes += Number(lote.quantidade_atual ?? 0);
-            const rotulo = montarRotuloLoteTabela(lote);
-            if (rotulo) atual.lotesLista.push(rotulo);
-            const ts = parseDataValidadeTimestamp(lote.validade);
-            if (ts !== null && ts < atual.menorData) {
-                atual.menorData = ts;
-                atual.validadeProxima = lote.validade;
-            }
-            mapa.set(prodId, atual);
-        });
-        return mapa;
-    }
-
-    function enriquecerProdutosComLotes(listaProdutos, mapaLotes) {
-        return listaProdutos.map((item) => {
-            const infoLote = mapaLotes.get(String(item.id ?? '').trim());
-            const validadeEfetiva = infoLote?.validadeProxima || item.validade;
-            let loteDescricao = '';
-
-            if (infoLote?.lotesLista?.length) {
-                loteDescricao = infoLote.lotesLista.join(' • ');
-            } else if (item.numero_lote) {
-                loteDescricao = `Lote: ${item.numero_lote}${item.validade ? ` | Val: ${item.validade}` : ''}`;
-            } else if (item.validade) {
-                loteDescricao = `Sem lote | Val: ${item.validade}`;
-            }
-
-            return { ...item, validade_lote_ativa: validadeEfetiva, total_lotes_ativos: infoLote ? infoLote.qtdLotes : 0, lote_ativo_descricao: loteDescricao };
-        });
-    }
-
-    function criarBadgeStatus(quantidade, estoqueMinimo = 30, statusItem = 'ativo') {
-        const qtd = Number(quantidade ?? 0);
-        const minimo = Number(estoqueMinimo ?? 30);
-        const statusNormalizado = String(statusItem || 'ativo').toLowerCase().trim();
-        if (qtd <= 0 || statusNormalizado === 'inativo' || statusNormalizado === 'comprar') return '<span class="badge baixo">Comprar</span>';
-        if (qtd <= minimo) return '<span class="badge baixo">Estoque Baixo</span>';
-        return '<span class="badge normal">Ok</span>';
-    }
-
-    if (tabelaCorpo) {
-        tabelaCorpo.addEventListener('click', (e) => {
-            if (!acoesEditarExcluir) return;
-            const btnEditar = e.target.closest('.btn-acao.editar');
-            const btnExcluir = e.target.closest('.btn-acao.excluir');
-            if (btnEditar || btnExcluir) acoesEditarExcluir.configurarAcoesTabela(listaAtualRenderizada);
-        });
-    }
-
-    function renderizarTabela(lista) {
-        if (!tabelaCorpo) return;
-        listaAtualRenderizada = Array.isArray(lista) ? lista : [];
-        tabelaCorpo.innerHTML = '';
-        if (listaAtualRenderizada.length === 0) {
-            tabelaCorpo.innerHTML = `<tr><td colspan="9" style="text-align: center; padding: 20px;">Nenhum produto encontrado.</td></tr>`;
-            if (totalRegistros) totalRegistros.textContent = `Exibindo 0 registros`;
-            atualizarCardsResumo(listaAtualRenderizada);
-            return;
-        }
-        const fragment = document.createDocumentFragment();
-        listaAtualRenderizada.forEach((item) => {
-            const qtd = Number(item.quantidade ?? 0);
-            const minimo = Number(item.estoque_minimo ?? 30);
-            const idSupabase = item.id ?? '-';
-            const nomeBase = item.produto || '-';
-            const infoValidade = obterInfoValidadeTabela(item.validade_lote_ativa ?? item.validade);
-            let produtoHtml = nomeBase;
-            if (infoValidade.vencido) {
-                const textoDias = infoValidade.diasVencido === 1 ? 'vencido há 1 dia' : `vencido há ${infoValidade.diasVencido} dias`;
-                produtoHtml = `<span class="produto-vencido">${nomeBase} (vencido) <small class="dias-vencido">(${textoDias})</small></span>`;
-            }
-            if (item.lote_ativo_descricao) produtoHtml += `<br><small class="lote-info-tabela">${item.lote_ativo_descricao}</small>`;
-            const tr = document.createElement('tr');
-            if (infoValidade.vencido) tr.classList.add('linha-vencida');
-            tr.innerHTML = `<td class="col-id">#${idSupabase}</td><td class="col-produto">${produtoHtml}</td><td>${item.patrimonio || '-'}</td><td>${item.categoria || '-'}</td><td>${item.localizacao || '-'}</td><td class="col-qtd">${qtd}</td><td>${item.un_medida || '-'}</td><td>${criarBadgeStatus(qtd, minimo, item.status)}</td><td class="col-acoes"><button type="button" class="btn-acao editar" data-id="${idSupabase}">Editar</button><button type="button" class="btn-acao excluir" data-id="${idSupabase}">Excluir</button></td>`;
-            fragment.appendChild(tr);
-        });
-        tabelaCorpo.appendChild(fragment);
-        if (totalRegistros) totalRegistros.textContent = `Exibindo ${listaAtualRenderizada.length} de ${ultimaLista.length} registros`;
-        atualizarCardsResumo(listaAtualRenderizada);
-        if (acoesEditarExcluir) acoesEditarExcluir.configurarAcoesTabela(listaAtualRenderizada);
-    }
-
-    const btnMais = document.createElement('button');
-    btnMais.type = 'button';
-    btnMais.style.cssText = 'display:none;margin:10px auto;padding:8px 14px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;font-weight:700;cursor:pointer';
-    btnMais.addEventListener('click', () => { limiteTabela += LIMITE_ULTIMOS_30; desenhar(); });
-
-    function desenhar() {
-        const visiveis = ultimaLista.slice(0, limiteTabela);
-        renderizarTabela(visiveis);
-        const tbody = document.querySelector('tbody');
-        const host = tbody?.closest('table')?.parentElement;
-        if (host && !btnMais.parentElement) host.append(btnMais);
-        const faltam = ultimaLista.length - visiveis.length;
-        btnMais.style.display = faltam > 0 ? 'block' : 'none';
-        btnMais.textContent = `Mostrar mais (${faltam})`;
-    }
-
-    async function atualizarTotaisMesCards() {
-        try {
-            const agora = new Date();
-            const competenciaAtual = `${agora.getFullYear()}-${String(agora.getMonth() + 1).padStart(2, '0')}`;
-            const inicioMes = new Date(agora.getFullYear(), agora.getMonth(), 1).toISOString();
-            const fimMes = new Date(agora.getFullYear(), agora.getMonth() + 1, 1).toISOString();
-            const headers = montarHeadersSupabase();
-
-            const [respSaidas, respMovs, respTodosProdutos, respTodosLotes] = await Promise.all([
-                fetch(`${SUPABASE_URL}/rest/v1/entregas_unidade?select=*&competencia=eq.${encodeURIComponent(competenciaAtual)}`, { method: 'GET', headers }),
-                fetch(`${SUPABASE_URL}/rest/v1/movimentacoes_estoque?select=*&and=(created_at.gte.${encodeURIComponent(inicioMes)},created_at.lt.${encodeURIComponent(fimMes)})&order=id.desc`, { method: 'GET', headers }),
-                fetch(`${SUPABASE_URL}/rest/v1/produtos?select=*`, { method: 'GET', headers }),
-                fetch(`${SUPABASE_URL}/rest/v1/lotes_produto?select=*`, { method: 'GET', headers })
-            ]);
-
-            if (respTodosProdutos.ok) {
-                const todosProdutos = await respTodosProdutos.json();
-                const todosLotesRaw = respTodosLotes.ok ? await respTodosLotes.json() : [];
-                const todosLotes = Array.isArray(todosLotesRaw) ? todosLotesRaw.filter((l) => Number(l.quantidade_atual ?? l.quantidade ?? 0) > 0) : [];
-                const mapaLotesGeral = montarMapaLotesTabela(todosLotes);
-                const produtosCompletos = enriquecerProdutosComLotes(Array.isArray(todosProdutos) ? todosProdutos : [], mapaLotesGeral);
-
-                resumoGeralBanco = {
-                    totalProdutos: produtosCompletos.length,
-                    estoqueBaixo: produtosCompletos.filter((item) => {
-                        const qtd = Number(item.quantidade ?? 0);
-                        const minimo = Number(item.estoque_minimo ?? 30);
-                        return qtd <= minimo;
-                    }).length,
-                    totalVencidos: produtosCompletos.filter((item) => verificarProdutoVencido(item.validade_lote_ativa ?? item.validade)).length
-                };
-            }
-
-            let saidasEntregas = 0;
-            let qtdLinhasEntregas = 0;
-            if (respSaidas.ok) {
-                const linhasSaidas = await respSaidas.json();
-                if (Array.isArray(linhasSaidas)) {
-                    const aprovadas = linhasSaidas.filter((item) => String(item.status_aprovacao || '').toLowerCase() !== 'pendente');
-                    qtdLinhasEntregas = aprovadas.length;
-                    saidasEntregas = aprovadas.reduce((acc, item) => acc + (Number(item.quantidade_entregue ?? item.quantidade ?? 0) || 0), 0);
-                }
-            }
-
-            let entradasMovs = 0;
-            let saidasMovs = 0;
-            if (respMovs.ok) {
-                const linhasMovs = await respMovs.json();
-                if (Array.isArray(linhasMovs)) {
-                    for (const item of linhasMovs) {
-                        const detalheRaw = String(item.detalhe || '');
-                        const detalheSemLote = detalheRaw.replace(/\[lote:[^\]]*\]/gi, '');
-                        const detalhe = normalizarTextoBusca(detalheSemLote);
-                        const tipo = normalizarTextoBusca(item.tipo);
-
-                        if (detalhe.includes('pendente') || tipo.includes('pendente') || tipo.includes('edicao') || tipo.includes('exclusao') || detalheRaw.includes('"depois"') || detalheRaw.includes('"antes"')) continue;
-
-                        if (tipo.includes('cadastro')) {
-                            const matchJson = detalheRaw.match(/Dados:\s*(\{[\s\S]*\})/);
-                            if (matchJson) {
-                                try {
-                                    const dadosCad = JSON.parse(matchJson[1]);
-                                    entradasMovs += Number(dadosCad.quantidade ?? 0) || 0;
-                                    continue;
-                                } catch (e) {}
-                            }
-                            entradasMovs += Number(item.quantidade ?? item.qtd ?? 0) || 0;
-                            continue;
-                        }
-
-                        const ehEntrada = tipo.includes('entrada') || /^entrada\b/.test(detalhe);
-                        const ehSaida = tipo.includes('saida') || tipo.includes('retir') || tipo.includes('entrega') || tipo.includes('baixa') || /^saida\b/.test(detalhe);
-                        if (!ehEntrada && !ehSaida) continue;
-
-                        const mDireto = detalhe.match(/\b(?:entrada|saida|retirada|entrega|baixa)\s+(?:de|em)\s+(\d+)\b/);
-                        const mSaldo = detalhe.match(/\(saldo[^)]*?(\d+)\s*->\s*(\d+)\)/);
-                        const qtdColuna = Number(item.quantidade ?? item.qtd ?? 0) || 0;
-
-                        let qtdItem = 0;
-                        if (mDireto) {
-                            qtdItem = Number(mDireto[1]) || 0;
-                        } else if (qtdColuna > 0) {
-                            qtdItem = qtdColuna;
-                        } else if (mSaldo) {
-                            const antes = Number(mSaldo[1]) || 0;
-                            const depois = Number(mSaldo[2]) || 0;
-                            qtdItem = ehSaida ? Math.max(0, antes - depois) : Math.max(0, depois - antes);
-                        }
-
-                        if (ehEntrada) entradasMovs += qtdItem;
-                        else if (ehSaida) saidasMovs += qtdItem;
-                    }
-                }
-            }
-
-            totalEntradasMes = entradasMovs;
-            totalSaidasMes = qtdLinhasEntregas > 0 ? saidasEntregas : saidasMovs;
-            atualizarCardsResumo(ultimaLista);
-        } catch (err) {
-            console.error('Erro ao atualizar totais do mês nos cards:', err);
-        }
-    }
-
-    buscarProdutos = async function (forcarBanco = true) {
-        try {
-            const termo = inputBusca ? normalizarTextoBusca(inputBusca.value).replace(/^#/, '') : '';
-            const statusSel = filtroBusca ? filtroBusca.value : 'todosItens';
-            const temFiltroAtivo = Boolean(termo) || statusSel !== 'todosItens';
-
-            if (forcarBanco || temFiltroAtivo || !produtosCache.length) {
-                const headers = montarHeadersSupabase();
-                const urlProdutos = `${SUPABASE_URL}/rest/v1/produtos?select=*&order=id.desc`;
-
-                const [resProd, resLotes] = await Promise.all([
-                    fetch(urlProdutos, { method: 'GET', headers }),
-                    fetch(`${SUPABASE_URL}/rest/v1/lotes_produto?select=*&order=id.desc`, { method: 'GET', headers })
-                ]);
-
-                if (!resProd.ok) return console.error('Erro ao buscar produtos:', resProd.status, await resProd.text());
-                const todos = await resProd.json();
-                const linhasLotesRaw = resLotes.ok ? await resLotes.json() : [];
-
-                if (forcarBanco && Array.isArray(todos) && Array.isArray(linhasLotesRaw)) {
-                    await sincronizarSaldosLotesNoBanco(todos, linhasLotesRaw);
-                }
-
-                const linhasLotes = Array.isArray(linhasLotesRaw) ? linhasLotesRaw.filter((l) => Number(l.quantidade_atual ?? l.quantidade ?? 0) > 0) : [];
-
-                lotesPorProdutoCache = montarMapaLotesTabela(linhasLotes);
-                produtosCache = enriquecerProdutosComLotes(Array.isArray(todos) ? todos : [], lotesPorProdutoCache);
-            }
-
-            let listaFiltrada = [...produtosCache];
-
-            if (termo) {
-                listaFiltrada = listaFiltrada.filter((item) => {
-                    const nome = normalizarTextoBusca(item.produto);
-                    const pat = normalizarTextoBusca(item.patrimonio);
-                    const idStr = normalizarTextoBusca(item.id);
-                    const cat = normalizarTextoBusca(item.categoria);
-                    const loc = normalizarTextoBusca(item.localizacao);
-                    return nome.includes(termo) || pat.includes(termo) || idStr.includes(termo) || cat.includes(termo) || loc.includes(termo);
-                });
-            }
-
-            if (statusSel === 'estoqueBaixo' || statusSel === 'estoqueNormal') {
-                listaFiltrada = listaFiltrada.filter((item) => {
-                    const qtd = Number(item.quantidade ?? 0);
-                    const min = Number(item.estoque_minimo ?? 30);
-                    return statusSel === 'estoqueBaixo' ? qtd <= min : qtd > min;
-                });
-            }
-
-            ultimaLista = listaFiltrada;
-            limiteTabela = temFiltroAtivo ? Math.max(LIMITE_ULTIMOS_30, listaFiltrada.length) : LIMITE_ULTIMOS_30;
-            desenhar();
-
-            if (forcarBanco && !temFiltroAtivo) {
-                await atualizarTotaisMesCards();
-            }
-        } catch (e) {
-            console.error('Erro na requisição ao buscar produtos:', e);
-        }
-    };
-
-    let timerFiltro;
-    if (inputBusca) {
-        inputBusca.addEventListener('input', () => {
-            clearTimeout(timerFiltro);
-            timerFiltro = setTimeout(() => buscarProdutos(false), 300);
-        });
-    }
-    if (filtroBusca) {
-        filtroBusca.addEventListener('change', () => buscarProdutos(false));
-    }
-
-    buscarProdutos();
-    return { buscarProdutos };
 }
+
+buscarProdutos = async function (forcarAtualizacao = false) {
+    try {
+        if (typeof SUPABASE_URL === 'undefined' || typeof SUPABASE_KEY === 'undefined') {
+            return listaProdutosCache;
+        }
+
+        const headers = obterHeadersTabela();
+
+        const [respProdutos, respLotes] = await Promise.all([
+            fetch(`${SUPABASE_URL}/rest/v1/produtos?select=*&order=id.desc`, {
+                method: 'GET',
+                headers
+            }),
+            fetch(`${SUPABASE_URL}/rest/v1/lotes_produto?select=*&order=validade.asc.nullslast,id.asc`, {
+                method: 'GET',
+                headers
+            })
+        ]);
+
+        if (!respProdutos.ok) {
+            console.error('Erro ao buscar produtos:', respProdutos.status);
+            return listaProdutosCache;
+        }
+
+        const produtosBrutos = await respProdutos.json();
+        const lotesBrutos = respLotes.ok ? await respLotes.json() : [];
+
+        listaLotesCache = Array.isArray(lotesBrutos) ? lotesBrutos : [];
+
+        const mapaLotesPorProduto = new Map();
+        for (const lote of listaLotesCache) {
+            const pid = String(lote.produto_id ?? '');
+            if (!pid) continue;
+            if (!mapaLotesPorProduto.has(pid)) {
+                mapaLotesPorProduto.set(pid, []);
+            }
+            mapaLotesPorProduto.get(pid).push(lote);
+        }
+
+        const divergentes = [];
+
+        const produtosConsolidados = (Array.isArray(produtosBrutos) ? produtosBrutos : []).map((prod) => {
+            const pid = String(prod.id ?? '');
+            const todosLotesProd = mapaLotesPorProduto.get(pid) || [];
+            const lotesAtivos = todosLotesProd.filter(l => (Number(l.quantidade_atual) || 0) > 0);
+            const nomeNormalizado = obterNomeProdutoRegistro(prod);
+            const unidadeNormalizada = obterUnidadeProdutoRegistro(prod);
+
+            if (todosLotesProd.length > 0) {
+                const somaLotes = lotesAtivos.reduce((acc, l) => acc + (Number(l.quantidade_atual) || 0), 0);
+                const lotePrincipal = lotesAtivos[0] || todosLotesProd[0];
+
+                const prodAtualizado = {
+                    ...prod,
+                    produto: nomeNormalizado,
+                    nome: nomeNormalizado,
+                    un_medida: unidadeNormalizada,
+                    unidade: unidadeNormalizada,
+                    quantidade: somaLotes,
+                    numero_lote: lotePrincipal?.numero_lote || prod.numero_lote || null,
+                    validade: lotePrincipal?.validade || prod.validade || null,
+                    _lotes: lotesAtivos
+                };
+
+                if (Number(prod.quantidade) !== somaLotes) {
+                    divergentes.push({
+                        id: prod.id,
+                        quantidade: somaLotes,
+                        numero_lote: prodAtualizado.numero_lote,
+                        validade: prodAtualizado.validade
+                    });
+                }
+
+                return prodAtualizado;
+            }
+
+            return {
+                ...prod,
+                produto: nomeNormalizado,
+                nome: nomeNormalizado,
+                un_medida: unidadeNormalizada,
+                unidade: unidadeNormalizada,
+                quantidade: Number(prod.quantidade) || 0,
+                _lotes: []
+            };
+        });
+
+        listaProdutosCache = produtosConsolidados;
+        window.listaProdutosCache = listaProdutosCache;
+
+        if (divergentes.length > 0) {
+            sincronizarSaldosDivergentes(divergentes);
+        }
+
+        atualizarCardsResumo(listaProdutosCache);
+        renderizarLinhasTabela(listaProdutosCache);
+
+        return listaProdutosCache;
+    } catch (erro) {
+        console.error('Erro na requisição ao buscar produtos:', erro);
+        return listaProdutosCache;
+    }
+};
+
+function iniciarTabelaProdutos() {
+    const campoBusca = typeof inputBusca !== 'undefined' && inputBusca
+        ? inputBusca
+        : document.getElementById('id-nome');
+
+    if (campoBusca && campoBusca.dataset.buscaAnexada !== '1') {
+        campoBusca.dataset.buscaAnexada = '1';
+        campoBusca.addEventListener('input', () => renderizarLinhasTabela(listaProdutosCache));
+    }
+
+    const selectStatus = typeof filtroStatus !== 'undefined' && filtroStatus
+        ? filtroStatus
+        : document.getElementById('filtro-status');
+
+    if (selectStatus && selectStatus.dataset.filtroAnexado !== '1') {
+        selectStatus.dataset.filtroAnexado = '1';
+        selectStatus.addEventListener('change', () => renderizarLinhasTabela(listaProdutosCache));
+    }
+
+    buscarProdutos(true);
+}
+
+window.buscarProdutos = buscarProdutos;
+window.iniciarTabelaProdutos = iniciarTabelaProdutos;
+window.listaProdutosCache = listaProdutosCache;

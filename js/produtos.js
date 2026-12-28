@@ -1,572 +1,723 @@
-let idProdutoEditando = null;
+let idEmEdicao = null;
+let idParaExcluir = null;
+let produtoOriginalEmEdicao = null;
 
 function obterTokenValidoProdutos() {
-    const rawToken = localStorage.getItem('tokenEstoque') || (typeof token !== 'undefined' ? token : '');
-    if (rawToken && rawToken !== 'null' && rawToken !== 'undefined' && rawToken.split('.').length === 3) {
-        try {
-            const payload = JSON.parse(atob(rawToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
-            if (!payload.exp || (payload.exp * 1000) > Date.now()) {
-                return rawToken;
-            }
-        } catch (_) {}
+    const tokenBruto = (
+        localStorage.getItem('tokenEstoque')
+        || (typeof token !== 'undefined' && token ? token : '')
+    ).trim();
+
+    if (!tokenBruto || tokenBruto === 'undefined' || tokenBruto === 'null') {
+        return null;
     }
-    return SUPABASE_KEY;
+
+    const partes = tokenBruto.split('.');
+    if (partes.length !== 3) {
+        return null;
+    }
+
+    try {
+        const base64 = partes[1].replace(/-/g, '+').replace(/_/g, '/');
+        const payload = JSON.parse(atob(base64));
+        if (payload.exp && payload.exp * 1000 <= Date.now()) {
+            return null;
+        }
+        return tokenBruto;
+    } catch (e) {
+        return null;
+    }
 }
 
-function iniciarAcoesEditarExcluir(atualizarTabelaCallback) {
-    function pegarHeadersAuth() {
-        const authToken = obterTokenValidoProdutos();
-        return {
-            'Content-Type': 'application/json',
-            'apikey': SUPABASE_KEY,
-            'Authorization': `Bearer ${authToken}`,
-            'Prefer': 'return=representation'
-        };
+function obterHeadersProdutos(extra = {}) {
+    const tokenValido = obterTokenValidoProdutos();
+    const bearer = tokenValido || SUPABASE_KEY;
+
+    const headers = {
+        apikey: SUPABASE_KEY,
+        Authorization: `Bearer ${bearer}`
+    };
+
+    if (typeof extra === 'string' && extra.trim()) {
+        headers.Prefer = extra.trim();
+    } else if (extra && typeof extra === 'object') {
+        Object.assign(headers, extra);
     }
 
-    async function preencherFormularioParaEdicao(item) {
-        if (!formularioCadastro || !secaoCadastro) return;
+    return headers;
+}
 
-        idProdutoEditando = item.id;
-        delete formularioCadastro.dataset.modo;
+function normalizarValidadeParaLote(valor) {
+    const v = String(valor || '').trim();
+    if (!v) return null;
 
-        const camposForm = formularioCadastro.querySelectorAll('.linha-dupla, .linha-dupla-selecao');
-        camposForm.forEach((campo) => {
-            campo.style.display = campo.querySelector('#unidadeSelect') ? 'none' : 'flex';
-        });
-
-        const blocoLoteCad = document.getElementById('lote-cadastro-bloco');
-        if (blocoLoteCad) blocoLoteCad.style.display = 'flex';
-
-        if (document.getElementById('produto')) document.getElementById('produto').value = item.produto || '';
-        if (document.getElementById('quantidade')) document.getElementById('quantidade').value = item.quantidade ?? 0;
-        if (document.getElementById('patrimonio')) document.getElementById('patrimonio').value = item.patrimonio || '';
-        if (document.getElementById('sei')) document.getElementById('sei').value = item.sei || '';
-        if (document.getElementById('empenho')) document.getElementById('empenho').value = item.empenho || '';
-        if (document.getElementById('codigo-barras')) document.getElementById('codigo-barras').value = item.codigo_barras || '';
-        if (document.getElementById('categoria')) document.getElementById('categoria').value = item.categoria || '';
-        if (document.getElementById('un-medida')) document.getElementById('un-medida').value = item.un_medida || '';
-        if (document.getElementById('localizacao')) document.getElementById('localizacao').value = item.localizacao || '';
-        if (document.getElementById('validade')) document.getElementById('validade').value = item.validade || '';
-        if (document.getElementById('status')) document.getElementById('status').value = item.status || 'ativo';
-
-        const campoLoteCad = document.getElementById('numero-lote-cadastro');
-        if (campoLoteCad) {
-            campoLoteCad.value = item.numero_lote || '';
-            delete campoLoteCad.dataset.loteIdEditando;
-
-            if (item.id) {
-                try {
-                    const respLote = await fetch(
-                        `${SUPABASE_URL}/rest/v1/lotes_produto?select=id,numero_lote,quantidade_atual&produto_id=eq.${encodeURIComponent(String(item.id))}&order=quantidade_atual.desc,id.desc&limit=1`,
-                        { headers: pegarHeadersAuth() }
-                    );
-                    if (respLote.ok) {
-                        const lotes = await respLote.json();
-                        if (Array.isArray(lotes) && lotes[0]) {
-                            campoLoteCad.dataset.loteIdEditando = String(lotes[0].id);
-                            if (lotes[0].numero_lote) {
-                                campoLoteCad.value = lotes[0].numero_lote;
-                            }
-                        }
-                    }
-                } catch (_) {}
-            }
-        }
-
-        const tituloForm = secaoCadastro.querySelector('h3');
-        if (tituloForm) tituloForm.textContent = `Editar Produto #${item.id}`;
-
-        let btnSubmit = document.getElementById('cadastrarForm');
-        if (!btnSubmit) {
-            const divBotao = document.createElement('div');
-            divBotao.className = 'cadastrar-btn';
-            divBotao.innerHTML = '<button id="cadastrarForm" type="submit">Salvar Alterações</button>';
-            const divLimpar = formularioCadastro.querySelector('#limparForm')?.closest('.cadastrar-btn');
-            if (divLimpar) {
-                divLimpar.insertAdjacentElement('beforebegin', divBotao);
-            } else {
-                formularioCadastro.appendChild(divBotao);
-            }
-            btnSubmit = document.getElementById('cadastrarForm');
-        }
-        if (btnSubmit) {
-            btnSubmit.style.display = '';
-            btnSubmit.textContent = 'Salvar Alterações';
-        }
-
-        secaoCadastro.style.display = 'flex';
-        secaoCadastro.style.flexDirection = 'column';
-        secaoCadastro.style.justifyContent = 'center';
-        secaoCadastro.style.alignItems = 'center';
-        secaoCadastro.style.position = 'fixed';
-        secaoCadastro.style.top = '0';
-        secaoCadastro.style.left = '0';
-        secaoCadastro.style.width = '100vw';
-        secaoCadastro.style.height = '100vh';
-        secaoCadastro.style.overflowY = 'auto';
-        secaoCadastro.style.padding = '1.5rem';
-        secaoCadastro.style.zIndex = '999';
-        secaoCadastro.style.background = 'rgba(0, 0, 0, 0.65)';
-        secaoCadastro.style.margin = '0';
-        secaoCadastro.style.maxWidth = 'none';
-        secaoCadastro.style.borderRadius = '0';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(v)) {
+        return v;
     }
 
-    function resetarModoEdicao() {
-        idProdutoEditando = null;
-        if (formularioCadastro) formularioCadastro.reset();
-        const campoLoteCad = document.getElementById('numero-lote-cadastro');
-        if (campoLoteCad) {
-            campoLoteCad.value = '';
-            delete campoLoteCad.dataset.loteIdEditando;
-        }
-        const tituloForm = secaoCadastro ? secaoCadastro.querySelector('h3') : null;
-        if (tituloForm) tituloForm.textContent = 'Cadastro de produtos';
-        const btnSubmit = document.getElementById('cadastrarForm');
-        if (btnSubmit) {
-            btnSubmit.style.display = '';
-            btnSubmit.textContent = 'Cadastrar';
-        }
+    const br = v.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+    if (br) {
+        return `${br[3]}-${br[2]}-${br[1]}`;
     }
 
-    async function excluirProdutoPorId(id) {
-        if (!id) return;
+    const data = new Date(v);
+    if (!Number.isNaN(data.getTime())) {
+        return data.toISOString().slice(0, 10);
+    }
 
-        const confirmar = confirm(`Deseja realmente excluir o produto #${id}?`);
-        if (!confirmar) return;
+    return null;
+}
 
-        try {
-            let respostaProduto;
+function formatarProdutoIdLote(id) {
+    const num = Number(id);
+    return Number.isFinite(num) ? num : id;
+}
 
-            try {
-                respostaProduto = await fetch(
-                    `${SUPABASE_URL}/rest/v1/produtos?select=*&id=eq.${encodeURIComponent(id)}`,
-                    {
-                        headers: pegarHeadersAuth()
-                    }
-                );
-            } catch (erroConexao) {
-                throw new Error('Falha de conexão com o Supabase. Nenhum produto foi excluído. Verifique sua conexão e tente novamente.');
+function gerarNumeroLoteAutomatico() {
+    const agora = new Date();
+    const ano = agora.getFullYear();
+    const mes = String(agora.getMonth() + 1).padStart(2, '0');
+    const dia = String(agora.getDate()).padStart(2, '0');
+    const rand = Math.floor(1000 + Math.random() * 9000);
+    return `LT-${ano}${mes}${dia}-${rand}`;
+}
+
+async function sugerirProximoNumeroLote() {
+    try {
+        if (typeof SUPABASE_URL === 'undefined' || typeof SUPABASE_KEY === 'undefined') {
+            return gerarNumeroLoteAutomatico();
+        }
+
+        const resp = await fetch(
+            `${SUPABASE_URL}/rest/v1/lotes_produto?select=numero_lote&numero_lote=not.is.null&order=id.desc&limit=50`,
+            {
+                method: 'GET',
+                headers: obterHeadersProdutos()
             }
+        );
 
-            if (!respostaProduto.ok) {
-                const erroConsulta = await respostaProduto.text();
-                throw new Error(`Erro ao consultar produto (${respostaProduto.status}): ${erroConsulta}`);
-            }
+        if (!resp.ok) return gerarNumeroLoteAutomatico();
 
-            const produtosEncontrados = await respostaProduto.json();
-            const produtoExcluido = produtosEncontrados[0];
+        const lista = await resp.json();
+        if (!Array.isArray(lista) || lista.length === 0) {
+            return gerarNumeroLoteAutomatico();
+        }
 
-            if (!produtoExcluido) {
-                throw new Error('A consulta foi realizada, mas nenhum produto foi encontrado com esse ID. Nenhum produto foi excluído.');
-            }
-
-            await fetch(
-                `${SUPABASE_URL}/rest/v1/lotes_produto?produto_id=eq.${encodeURIComponent(id)}`,
-                {
-                    method: 'DELETE',
-                    headers: pegarHeadersAuth()
+        let maiorSeq = 0;
+        for (const item of lista) {
+            const match = String(item.numero_lote || '').match(/(\d+)$/);
+            if (match) {
+                const n = parseInt(match[1], 10);
+                if (Number.isFinite(n) && n > maiorSeq && n < 9999999) {
+                    maiorSeq = n;
                 }
-            ).catch(() => {});
-
-            const resposta = await fetch(
-                `${SUPABASE_URL}/rest/v1/produtos?id=eq.${encodeURIComponent(id)}`,
-                {
-                    method: 'DELETE',
-                    headers: pegarHeadersAuth()
-                }
-            );
-
-            if (!resposta.ok) {
-                throw new Error(`Erro ao excluir produto: ${await resposta.text()}`);
             }
+        }
 
-            const historicoRegistrado = await registrarHistoricoEstoque(
-                'Exclusão',
-                `Produto excluído. Dados anteriores: ${JSON.stringify(produtoExcluido)}`
-            );
+        if (maiorSeq > 0) {
+            return `LT-${String(maiorSeq + 1).padStart(4, '0')}`;
+        }
 
-            if (!historicoRegistrado) {
-                alert('Produto excluído, mas o histórico não foi registrado. Verifique o banco de dados.');
-            }
+        return gerarNumeroLoteAutomatico();
+    } catch (e) {
+        return gerarNumeroLoteAutomatico();
+    }
+}
 
-            if (typeof atualizarTabelaCallback === 'function') {
-                await atualizarTabelaCallback();
-            } else if (typeof buscarProdutos === 'function') {
-                await buscarProdutos();
-            }
+async function preencherInputLoteSugerido() {
+    const inputLote = document.getElementById('numero-lote')
+        || document.getElementById('lote')
+        || document.querySelector('input[name="numero_lote"]');
 
-        } catch (e) {
-            console.error('Erro na exclusão:', e);
-            alert(e.message);
+    if (!inputLote || idEmEdicao) return;
+    if (String(inputLote.value || '').trim() !== '') return;
+
+    const sugestao = await sugerirProximoNumeroLote();
+    if (String(inputLote.value || '').trim() === '') {
+        inputLote.value = sugestao;
+    }
+}
+
+function prepararFormularioCadastro() {
+    idEmEdicao = null;
+    idParaExcluir = null;
+    produtoOriginalEmEdicao = null;
+
+    if (typeof formularioCadastro !== 'undefined' && formularioCadastro) {
+        formularioCadastro.reset();
+    }
+
+    const tituloModal = document.querySelector('.container-cadastro-produto h3')
+        || document.querySelector('#container-cadastro h3');
+    if (tituloModal) {
+        tituloModal.textContent = 'Cadastrar Novo Produto';
+    }
+
+    const btnSalvar = document.querySelector('.cadastrar-btn button[type="submit"]')
+        || document.querySelector('.cadastrar-btn button')
+        || document.querySelector('#formulario-cadastro button[type="submit"]');
+    if (btnSalvar) {
+        btnSalvar.textContent = 'Cadastrar Produto';
+    }
+
+    const campoLote = document.getElementById('numero-lote')
+        || document.getElementById('lote')
+        || document.querySelector('input[name="numero_lote"]');
+    if (campoLote) {
+        campoLote.closest('.form-group, .campo-grupo, div')?.style?.removeProperty('display');
+    }
+
+    const campoValidade = document.getElementById('validade')
+        || document.querySelector('input[name="validade"]');
+    if (campoValidade) {
+        campoValidade.closest('.form-group, .campo-grupo, div')?.style?.removeProperty('display');
+    }
+
+    preencherInputLoteSugerido();
+}
+
+async function sincronizarProdutoComLotes(produtoId, fallbackDados = {}) {
+    const pid = formatarProdutoIdLote(produtoId);
+    const headers = obterHeadersProdutos({
+        'Content-Type': 'application/json',
+        Prefer: 'return=minimal'
+    });
+
+    const respLotes = await fetch(
+        `${SUPABASE_URL}/rest/v1/lotes_produto?select=id,numero_lote,validade,quantidade_atual&produto_id=eq.${encodeURIComponent(String(pid))}&quantidade_atual=gt.0&order=validade.asc.nullslast,id.asc`,
+        {
+            method: 'GET',
+            headers: obterHeadersProdutos()
+        }
+    );
+
+    if (!respLotes.ok) return null;
+
+    const lotesAtivos = await respLotes.json();
+    if (!Array.isArray(lotesAtivos)) return null;
+
+    const somaTotal = lotesAtivos.reduce((acc, item) => acc + (Number(item.quantidade_atual) || 0), 0);
+    const lotePrincipal = lotesAtivos[0] || null;
+
+    const patchProduto = {
+        quantidade: somaTotal
+    };
+
+    if (lotePrincipal) {
+        patchProduto.numero_lote = lotePrincipal.numero_lote || fallbackDados.numero_lote || null;
+        patchProduto.validade = lotePrincipal.validade || fallbackDados.validade || null;
+    } else {
+        if (Object.prototype.hasOwnProperty.call(fallbackDados, 'numero_lote')) {
+            patchProduto.numero_lote = fallbackDados.numero_lote;
+        }
+        if (Object.prototype.hasOwnProperty.call(fallbackDados, 'validade')) {
+            patchProduto.validade = fallbackDados.validade;
         }
     }
 
-    function configurarAcoesTabela(listaProdutos) {
-        if (!tabelaCorpo) return;
-
-        tabelaCorpo.onclick = async (e) => {
-            const btnEditar = e.target.closest('.btn-acao.editar');
-            const btnExcluir = e.target.closest('.btn-acao.excluir');
-
-            if (btnEditar) {
-                const id = btnEditar.dataset.id;
-                const item = listaProdutos.find((p) => String(p.id) === String(id));
-                if (item) await preencherFormularioParaEdicao(item);
-            }
-
-            if (btnExcluir) {
-                const id = btnExcluir.dataset.id;
-                await excluirProdutoPorId(id);
-            }
-        };
-    }
-
-    if (btnFecharForm && secaoCadastro) {
-        btnFecharForm.addEventListener('click', () => {
-            resetarModoEdicao();
-        });
-    }
+    await fetch(`${SUPABASE_URL}/rest/v1/produtos?id=eq.${encodeURIComponent(String(pid))}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify(patchProduto)
+    }).catch(() => {});
 
     return {
-        getIdEditando: () => idProdutoEditando,
-        pegarHeadersAuth,
-        resetarModoEdicao,
-        configurarAcoesTabela
+        somaTotal,
+        lotePrincipal,
+        lotesAtivos
     };
 }
 
-function formatarProdutoIdLote(idBruto) {
-    const str = String(idBruto ?? '').trim();
-    if (/^\d+$/.test(str)) return Number(str);
-    return str;
-}
+async function salvarOuAtualizarLotesNaEdicao(produtoId, novaQtdTotal, numeroLoteInformado, validadeNormalizada) {
+    const pid = formatarProdutoIdLote(produtoId);
+    const headers = obterHeadersProdutos({
+        'Content-Type': 'application/json',
+        Prefer: 'return=minimal'
+    });
 
-function normalizarValidadeParaLote(validadeBruta) {
-    const limpo = String(validadeBruta ?? '').trim();
-    if (!limpo || /indeterminado/i.test(limpo)) return null;
-    const matchISO = limpo.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
-    if (matchISO) {
-        return `${matchISO[1]}-${String(Number(matchISO[2])).padStart(2, '0')}-${String(Number(matchISO[3])).padStart(2, '0')}`;
+    const respLotes = await fetch(
+        `${SUPABASE_URL}/rest/v1/lotes_produto?select=*&produto_id=eq.${encodeURIComponent(String(pid))}&order=validade.asc.nullslast,id.asc`,
+        {
+            method: 'GET',
+            headers: obterHeadersProdutos()
+        }
+    );
+
+    if (!respLotes.ok) return;
+
+    const todosLotes = await respLotes.json();
+    if (!Array.isArray(todosLotes) || todosLotes.length === 0) {
+        if (novaQtdTotal > 0 || numeroLoteInformado || validadeNormalizada) {
+            await fetch(`${SUPABASE_URL}/rest/v1/lotes_produto`, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({
+                    produto_id: pid,
+                    numero_lote: numeroLoteInformado || gerarNumeroLoteAutomatico(),
+                    validade: validadeNormalizada || null,
+                    quantidade_inicial: novaQtdTotal,
+                    quantidade_atual: novaQtdTotal
+                })
+            });
+        }
+        return;
     }
-    const matchBR = limpo.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
-    if (matchBR) {
-        let ano = Number(matchBR[3]);
-        if (ano < 100) ano += 2000;
-        return `${ano}-${String(Number(matchBR[2])).padStart(2, '0')}-${String(Number(matchBR[1])).padStart(2, '0')}`;
+
+    const lotesAtivos = todosLotes.filter(l => (Number(l.quantidade_atual) || 0) > 0);
+    const listaTrabalho = lotesAtivos.length > 0 ? lotesAtivos : [todosLotes[0]];
+    const somaAtualLotes = listaTrabalho.reduce((acc, l) => acc + (Number(l.quantidade_atual) || 0), 0);
+    const diferenca = novaQtdTotal - somaAtualLotes;
+
+    const loteAlvo = (numeroLoteInformado
+        ? listaTrabalho.find(l => String(l.numero_lote || '').trim() === numeroLoteInformado)
+        : null) || listaTrabalho[0];
+
+    const patchPrincipal = {};
+    if (numeroLoteInformado) {
+        patchPrincipal.numero_lote = numeroLoteInformado;
     }
-    return limpo;
-}
+    if (validadeNormalizada !== undefined) {
+        patchPrincipal.validade = validadeNormalizada;
+    }
 
-async function enviandoFormulario(form) {
-    const authToken = obterTokenValidoProdutos();
-    if (!form) return;
+    if (diferenca === 0) {
+        if (Object.keys(patchPrincipal).length > 0) {
+            await fetch(`${SUPABASE_URL}/rest/v1/lotes_produto?id=eq.${encodeURIComponent(String(loteAlvo.id))}`, {
+                method: 'PATCH',
+                headers,
+                body: JSON.stringify(patchPrincipal)
+            });
+        }
+        return;
+    }
 
-    if (!document.getElementById('lote-cadastro-bloco')) {
-        const blocoLoteCad = document.createElement('div');
-        blocoLoteCad.id = 'lote-cadastro-bloco';
-        blocoLoteCad.className = 'linha-dupla';
-        blocoLoteCad.innerHTML = '<div><label for="numero-lote-cadastro">Número do lote</label><input type="text" id="numero-lote-cadastro" list="lista-lotes-existentes" placeholder="Digite ou escolha um lote"></div>';
-
-        let datalistLotes = document.getElementById('lista-lotes-existentes');
-        if (!datalistLotes) {
-            datalistLotes = document.createElement('datalist');
-            datalistLotes.id = 'lista-lotes-existentes';
-            document.body.appendChild(datalistLotes);
+    if (diferenca > 0) {
+        const novaQtdLoteAlvo = (Number(loteAlvo.quantidade_atual) || 0) + diferenca;
+        patchPrincipal.quantidade_atual = novaQtdLoteAlvo;
+        if (Number(loteAlvo.quantidade_inicial || 0) < novaQtdLoteAlvo) {
+            patchPrincipal.quantidade_inicial = novaQtdLoteAlvo;
         }
 
-        const ancorar = document.getElementById('validade')?.closest('.linha-dupla, .linha-dupla-selecao') || form.lastElementChild;
-        if (ancorar) {
-            ancorar.insertAdjacentElement('afterend', blocoLoteCad);
-        } else {
-            form.appendChild(blocoLoteCad);
+        await fetch(`${SUPABASE_URL}/rest/v1/lotes_produto?id=eq.${encodeURIComponent(String(loteAlvo.id))}`, {
+            method: 'PATCH',
+            headers,
+            body: JSON.stringify(patchPrincipal)
+        });
+        return;
+    }
+
+    let restanteParaAbater = Math.abs(diferenca);
+    for (let i = listaTrabalho.length - 1; i >= 0; i--) {
+        const lote = listaTrabalho[i];
+        const saldoLote = Number(lote.quantidade_atual) || 0;
+        const abate = Math.min(saldoLote, restanteParaAbater);
+        const novoSaldoLote = Math.max(0, saldoLote - abate);
+        restanteParaAbater -= abate;
+
+        const patchItem = {
+            quantidade_atual: novoSaldoLote
+        };
+
+        if (lote.id === loteAlvo.id) {
+            Object.assign(patchItem, patchPrincipal);
         }
 
-        fetch(`${SUPABASE_URL}/rest/v1/lotes_produto?select=numero_lote&numero_lote=not.is.null`, {
-            headers: {
-                'apikey': SUPABASE_KEY,
-                'Authorization': `Bearer ${authToken}`
+        await fetch(`${SUPABASE_URL}/rest/v1/lotes_produto?id=eq.${encodeURIComponent(String(lote.id))}`, {
+            method: 'PATCH',
+            headers,
+            body: JSON.stringify(patchItem)
+        });
+    }
+}
+
+function lerCamposFormularioProduto() {
+    const produtoNome = (
+        document.getElementById('nome')?.value
+        || document.getElementById('produto')?.value
+        || document.querySelector('input[name="produto"], input[name="nome"]')?.value
+        || ''
+    ).trim();
+
+    const patrimonio = (
+        document.getElementById('patrimonio')?.value
+        || document.querySelector('input[name="patrimonio"]')?.value
+        || ''
+    ).trim();
+
+    const categoria = (
+        document.getElementById('categoria')?.value
+        || document.querySelector('select[name="categoria"], input[name="categoria"]')?.value
+        || ''
+    ).trim();
+
+    const localizacao = (
+        document.getElementById('localizacao')?.value
+        || document.querySelector('input[name="localizacao"]')?.value
+        || ''
+    ).trim();
+
+    const unMedida = (
+        document.getElementById('unidade')?.value
+        || document.getElementById('un_medida')?.value
+        || document.querySelector('select[name="un_medida"], select[name="unidade"], input[name="un_medida"], input[name="unidade"]')?.value
+        || 'UN'
+    ).trim();
+
+    const quantidadeBruta = document.getElementById('quantidade')?.value
+        ?? document.querySelector('input[name="quantidade"]')?.value
+        ?? '0';
+    const quantidade = Math.max(0, Number(quantidadeBruta) || 0);
+
+    const estoqueMinimoBruto = document.getElementById('estoque-minimo')?.value
+        ?? document.getElementById('estoque_minimo')?.value
+        ?? document.querySelector('input[name="estoque_minimo"]')?.value
+        ?? '0';
+    const estoque_minimo = Math.max(0, Number(estoqueMinimoBruto) || 0);
+
+    const numeroLote = (
+        document.getElementById('numero-lote')?.value
+        || document.getElementById('lote')?.value
+        || document.querySelector('input[name="numero_lote"]')?.value
+        || ''
+    ).trim();
+
+    const validadeRaw = (
+        document.getElementById('validade')?.value
+        || document.querySelector('input[name="validade"]')?.value
+        || ''
+    ).trim();
+    const validade = normalizarValidadeParaLote(validadeRaw);
+
+    const codigoBarras = (
+        document.getElementById('codigo-barras')?.value
+        || document.getElementById('codigo_barras')?.value
+        || document.querySelector('input[name="codigo_barras"]')?.value
+        || ''
+    ).trim();
+
+    return {
+        produto: produtoNome,
+        patrimonio: patrimonio || null,
+        categoria: categoria || null,
+        localizacao: localizacao || null,
+        un_medida: unMedida || 'UN',
+        quantidade,
+        estoque_minimo,
+        numero_lote: numeroLote || null,
+        validade,
+        codigo_barras: codigoBarras || null
+    };
+}
+
+async function iniciarEdicaoProduto(produtoObj) {
+    if (!produtoObj || produtoObj.id === undefined || produtoObj.id === null) return;
+
+    idEmEdicao = produtoObj.id;
+    produtoOriginalEmEdicao = { ...produtoObj };
+
+    const setValor = (seletores, valor) => {
+        for (const sel of seletores) {
+            const el = document.querySelector(sel);
+            if (el) {
+                el.value = valor ?? '';
+                return;
             }
-        }).then((r) => r.ok ? r.json() : []).then((linhas) => {
-            if (!Array.isArray(linhas)) return;
-            const unicos = [...new Set(linhas.map((x) => String(x.numero_lote || '').trim()).filter(Boolean))];
-            datalistLotes.innerHTML = unicos.map((num) => `<option value="${num}"></option>`).join('');
-        }).catch(() => {});
+        }
+    };
+
+    setValor(['#nome', '#produto', 'input[name="produto"]', 'input[name="nome"]'], produtoObj.produto ?? produtoObj.nome ?? '');
+    setValor(['#patrimonio', 'input[name="patrimonio"]'], produtoObj.patrimonio || '');
+    setValor(['#categoria', 'select[name="categoria"]', 'input[name="categoria"]'], produtoObj.categoria || '');
+    setValor(['#localizacao', 'input[name="localizacao"]'], produtoObj.localizacao || '');
+    setValor(['#unidade', '#un_medida', 'select[name="un_medida"]', 'select[name="unidade"]', 'input[name="un_medida"]', 'input[name="unidade"]'], produtoObj.un_medida ?? produtoObj.unidade ?? 'UN');
+    setValor(['#quantidade', 'input[name="quantidade"]'], produtoObj.quantidade ?? 0);
+    setValor(['#estoque-minimo', '#estoque_minimo', 'input[name="estoque_minimo"]'], produtoObj.estoque_minimo ?? 0);
+    setValor(['#numero-lote', '#lote', 'input[name="numero_lote"]'], produtoObj.numero_lote || '');
+    setValor(['#validade', 'input[name="validade"]'], normalizarValidadeParaLote(produtoObj.validade) || '');
+    setValor(['#codigo-barras', '#codigo_barras', 'input[name="codigo_barras"]'], produtoObj.codigo_barras || '');
+
+    const tituloModal = document.querySelector('.container-cadastro-produto h3')
+        || document.querySelector('#container-cadastro h3');
+    if (tituloModal) {
+        tituloModal.textContent = `Editar Produto #${produtoObj.id}`;
     }
 
-    form.addEventListener('submit', async (e) => {
-        e.preventDefault();
+    const btnSalvar = document.querySelector('.cadastrar-btn button[type="submit"]')
+        || document.querySelector('.cadastrar-btn button')
+        || document.querySelector('#formulario-cadastro button[type="submit"]');
+    if (btnSalvar) {
+        btnSalvar.textContent = 'Salvar Alterações';
+    }
 
-        const modoAtual = form.dataset.modo || '';
-        if (modoAtual === 'entrada' || modoAtual === 'saida') {
+    const secao = document.querySelector('.container-cadastro-produto')
+        || document.getElementById('container-cadastro');
+    if (secao) {
+        secao.style.display = 'flex';
+        secao.style.flexDirection = 'column';
+        secao.style.justifyContent = 'center';
+        secao.style.alignItems = 'center';
+        secao.style.position = 'fixed';
+        secao.style.top = '0';
+        secao.style.left = '0';
+        secao.style.width = '100vw';
+        secao.style.height = '100vh';
+        secao.style.overflowY = 'auto';
+        secao.style.padding = '1.5rem';
+        secao.style.zIndex = '999';
+        secao.style.background = 'rgba(0, 0, 0, 0.65)';
+        secao.style.margin = '0';
+        secao.style.maxWidth = 'none';
+        secao.style.borderRadius = '0';
+    }
+}
+
+async function cadastrarOuEditarProduto(event) {
+    if (event && typeof event.preventDefault === 'function') {
+        event.preventDefault();
+    }
+
+    if (typeof window.modoMovimentacaoAtivo !== 'undefined' && window.modoMovimentacaoAtivo) {
+        return;
+    }
+
+    const dados = lerCamposFormularioProduto();
+    if (!dados.produto) {
+        alert('Informe o nome do produto.');
+        return;
+    }
+
+    const responsavelAtual = typeof obterNomeUsuarioAtual === 'function'
+        ? obterNomeUsuarioAtual()
+        : (localStorage.getItem('usuarioNome') || 'Sistema');
+
+    const headers = obterHeadersProdutos({
+        'Content-Type': 'application/json',
+        Prefer: 'return=representation'
+    });
+
+    try {
+        if (idEmEdicao !== null && idEmEdicao !== undefined) {
+            const pid = formatarProdutoIdLote(idEmEdicao);
+            const payloadEdicao = {
+                produto: dados.produto,
+                patrimonio: dados.patrimonio,
+                categoria: dados.categoria,
+                localizacao: dados.localizacao,
+                un_medida: dados.un_medida,
+                quantidade: dados.quantidade,
+                estoque_minimo: dados.estoque_minimo,
+                numero_lote: dados.numero_lote,
+                validade: dados.validade,
+                codigo_barras: dados.codigo_barras
+            };
+
+            const resp = await fetch(
+                `${SUPABASE_URL}/rest/v1/produtos?id=eq.${encodeURIComponent(String(pid))}`,
+                {
+                    method: 'PATCH',
+                    headers,
+                    body: JSON.stringify(payloadEdicao)
+                }
+            );
+
+            if (!resp.ok) {
+                const erroTexto = await resp.text().catch(() => '');
+                alert(`Erro ao atualizar produto (${resp.status}): ${erroTexto}`);
+                return;
+            }
+
+            await salvarOuAtualizarLotesNaEdicao(
+                pid,
+                dados.quantidade,
+                dados.numero_lote,
+                dados.validade
+            );
+
+            await sincronizarProdutoComLotes(pid, {
+                numero_lote: dados.numero_lote,
+                validade: dados.validade
+            });
+
+            if (typeof registrarHistoricoEstoque === 'function') {
+                await registrarHistoricoEstoque({
+                    tipo: 'EDIÇÃO',
+                    produto_id: pid,
+                    produto_nome: dados.produto,
+                    quantidade: dados.quantidade,
+                    unidade: dados.un_medida,
+                    detalhe: dados.numero_lote ? `Lote: ${dados.numero_lote}` : 'Produto atualizado'
+                });
+            }
+
+            alert('Produto atualizado com sucesso!');
+        } else {
+            const loteNovo = dados.numero_lote || await sugerirProximoNumeroLote();
+            const payloadNovo = {
+                produto: dados.produto,
+                patrimonio: dados.patrimonio,
+                categoria: dados.categoria,
+                localizacao: dados.localizacao,
+                un_medida: dados.un_medida,
+                quantidade: dados.quantidade,
+                estoque_minimo: dados.estoque_minimo,
+                numero_lote: loteNovo,
+                validade: dados.validade,
+                codigo_barras: dados.codigo_barras,
+                cadastrado_por: responsavelAtual
+            };
+
+            const resp = await fetch(`${SUPABASE_URL}/rest/v1/produtos`, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify(payloadNovo)
+            });
+
+            if (!resp.ok) {
+                const erroTexto = await resp.text().catch(() => '');
+                alert(`Erro ao cadastrar produto (${resp.status}): ${erroTexto}`);
+                return;
+            }
+
+            const criados = await resp.json().catch(() => []);
+            const produtoCriado = Array.isArray(criados) ? criados[0] : criados;
+
+            if (produtoCriado && produtoCriado.id !== undefined) {
+                const pid = formatarProdutoIdLote(produtoCriado.id);
+                await fetch(`${SUPABASE_URL}/rest/v1/lotes_produto`, {
+                    method: 'POST',
+                    headers: obterHeadersProdutos({
+                        'Content-Type': 'application/json',
+                        Prefer: 'return=minimal'
+                    }),
+                    body: JSON.stringify({
+                        produto_id: pid,
+                        numero_lote: loteNovo,
+                        validade: dados.validade,
+                        quantidade_inicial: dados.quantidade,
+                        quantidade_atual: dados.quantidade
+                    })
+                });
+
+                await sincronizarProdutoComLotes(pid, {
+                    numero_lote: loteNovo,
+                    validade: dados.validade
+                });
+
+                if (typeof registrarHistoricoEstoque === 'function') {
+                    await registrarHistoricoEstoque({
+                        tipo: 'CADASTRO',
+                        produto_id: pid,
+                        produto_nome: dados.produto,
+                        quantidade: dados.quantidade,
+                        unidade: dados.un_medida,
+                        detalhe: `Lote inicial: ${loteNovo}`
+                    });
+                }
+            }
+
+            alert('Produto cadastrado com sucesso!');
+        }
+
+        const secao = document.querySelector('.container-cadastro-produto')
+            || document.getElementById('container-cadastro');
+        if (secao) secao.style.display = 'none';
+
+        prepararFormularioCadastro();
+
+        if (typeof buscarProdutos === 'function') {
+            await buscarProdutos(true);
+        }
+        if (typeof renderizarHistoricoEstoque === 'function') {
+            await renderizarHistoricoEstoque();
+        }
+        if (typeof atualizarTotaisMesCards === 'function') {
+            await atualizarTotaisMesCards();
+        }
+    } catch (erro) {
+        console.error('Erro ao salvar produto:', erro);
+        alert('Erro de conexão ao salvar o produto.');
+    }
+}
+
+async function excluirProdutoPorId(produtoObj) {
+    if (!produtoObj || produtoObj.id === undefined || produtoObj.id === null) return;
+
+    const pid = formatarProdutoIdLote(produtoObj.id);
+    const nomeProd = produtoObj.produto ?? produtoObj.nome ?? `Produto #${pid}`;
+    const confirmar = confirm(`Deseja realmente excluir o produto "${nomeProd}"?`);
+    if (!confirmar) return;
+
+    try {
+        await fetch(
+            `${SUPABASE_URL}/rest/v1/lotes_produto?produto_id=eq.${encodeURIComponent(String(pid))}`,
+            {
+                method: 'DELETE',
+                headers: obterHeadersProdutos({ Prefer: 'return=minimal' })
+            }
+        ).catch(() => {});
+
+        const resp = await fetch(
+            `${SUPABASE_URL}/rest/v1/produtos?id=eq.${encodeURIComponent(String(pid))}`,
+            {
+                method: 'DELETE',
+                headers: obterHeadersProdutos({ Prefer: 'return=minimal' })
+            }
+        );
+
+        if (!resp.ok) {
+            const erroTexto = await resp.text().catch(() => '');
+            alert(`Erro ao excluir produto (${resp.status}): ${erroTexto}`);
             return;
         }
 
-        const campoLoteCad = document.getElementById('numero-lote-cadastro');
-        const loteInputValor = (
-            campoLoteCad?.value ||
-            document.getElementById('numero_lote')?.value ||
-            ''
-        ).trim() || null;
-
-        const dadosProduto = {
-            produto: document.getElementById('produto').value.trim(),
-            patrimonio: document.getElementById('patrimonio').value.trim() || null,
-            sei: document.getElementById('sei').value.trim() || null,
-            empenho: document.getElementById('empenho').value.trim() || null,
-            codigo_barras: document.getElementById('codigo-barras').value.trim() || null,
-            categoria: document.getElementById('categoria').value || null,
-            un_medida: document.getElementById('un-medida').value || null,
-            quantidade: parseInt(document.getElementById('quantidade').value, 10) || 0,
-            localizacao: document.getElementById('localizacao').value.trim() || null,
-            validade: document.getElementById('validade').value.trim() || null,
-            status: document.getElementById('status').value || 'ativo'
-        };
-
-        const authTokenSubmit = obterTokenValidoProdutos();
-        const idEditando = acoesEditarExcluir ? acoesEditarExcluir.getIdEditando() : null;
-
-        try {
-            if (idEditando) {
-                const respostaAnterior = await fetch(
-                    `${SUPABASE_URL}/rest/v1/produtos?select=*&id=eq.${encodeURIComponent(idEditando)}`,
-                    {
-                        headers: {
-                            apikey: SUPABASE_KEY,
-                            Authorization: `Bearer ${authTokenSubmit}`
-                        }
-                    }
-                );
-
-                if (!respostaAnterior.ok) {
-                    throw new Error('Não foi possível consultar os dados anteriores do produto.');
-                }
-
-                const dadosAnteriores = await respostaAnterior.json();
-                const produtoAnterior = dadosAnteriores[0];
-
-                if (!produtoAnterior) {
-                    throw new Error('Produto não encontrado para edição.');
-                }
-
-                const payloadPatchProduto = { ...dadosProduto };
-                if (Object.prototype.hasOwnProperty.call(produtoAnterior, 'numero_lote')) {
-                    payloadPatchProduto.numero_lote = loteInputValor;
-                }
-
-                const respostaPatch = await fetch(`${SUPABASE_URL}/rest/v1/produtos?id=eq.${encodeURIComponent(idEditando)}`, {
-                    method: 'PATCH',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'apikey': SUPABASE_KEY,
-                        'Authorization': `Bearer ${authTokenSubmit}`,
-                        'Prefer': 'return=representation'
-                    },
-                    body: JSON.stringify(payloadPatchProduto)
-                });
-
-                if (!respostaPatch.ok) {
-                    const erroPatch = await respostaPatch.text();
-                    console.error('Erro ao atualizar produto:', respostaPatch.status, erroPatch);
-                    alert('Erro ao salvar alterações do produto.');
-                    return;
-                }
-
-                const headersLote = {
-                    'Content-Type': 'application/json',
-                    'apikey': SUPABASE_KEY,
-                    'Authorization': `Bearer ${authTokenSubmit}`,
-                    'Prefer': 'return=representation'
-                };
-
-                const qtdLote = Number(dadosProduto.quantidade ?? 0);
-                const respTodosLotesProd = await fetch(
-                    `${SUPABASE_URL}/rest/v1/lotes_produto?select=id,numero_lote,quantidade_atual&produto_id=eq.${encodeURIComponent(String(idEditando))}&order=id.desc`,
-                    { headers: headersLote }
-                );
-                const todosLotesProd = respTodosLotesProd.ok ? await respTodosLotesProd.json() : [];
-
-                if (Array.isArray(todosLotesProd) && todosLotesProd.length > 0) {
-                    const loteIdAlvo = campoLoteCad?.dataset?.loteIdEditando;
-                    const lotePrincipal = (loteIdAlvo && todosLotesProd.find((l) => String(l.id) === String(loteIdAlvo))) || todosLotesProd[0];
-
-                    const respPatchLote = await fetch(
-                        `${SUPABASE_URL}/rest/v1/lotes_produto?id=eq.${encodeURIComponent(lotePrincipal.id)}`,
-                        {
-                            method: 'PATCH',
-                            headers: headersLote,
-                            body: JSON.stringify({
-                                numero_lote: loteInputValor,
-                                codigo_barras: dadosProduto.codigo_barras || null,
-                                validade: normalizarValidadeParaLote(dadosProduto.validade),
-                                sei: dadosProduto.sei || null,
-                                empenho: dadosProduto.empenho || null,
-                                quantidade_atual: qtdLote
-                            })
-                        }
-                    );
-
-                    if (!respPatchLote.ok) {
-                        const txtErroLote = await respPatchLote.text();
-                        console.error('Erro ao atualizar lote:', respPatchLote.status, txtErroLote);
-                        alert(`Aviso: o produto foi salvo, mas não foi possível atualizar o lote (${respPatchLote.status}).`);
-                    }
-
-                    const outrosLotes = todosLotesProd.filter((l) => String(l.id) !== String(lotePrincipal.id) && Number(l.quantidade_atual ?? 0) > 0);
-                    for (const outro of outrosLotes) {
-                        await fetch(
-                            `${SUPABASE_URL}/rest/v1/lotes_produto?id=eq.${encodeURIComponent(outro.id)}`,
-                            {
-                                method: 'PATCH',
-                                headers: headersLote,
-                                body: JSON.stringify({ quantidade_atual: 0 })
-                            }
-                        ).catch(() => {});
-                    }
-                } else if (loteInputValor) {
-                    const payloadLoteEdit = {
-                        produto_id: formatarProdutoIdLote(idEditando),
-                        codigo_barras: dadosProduto.codigo_barras || null,
-                        numero_lote: loteInputValor,
-                        validade: normalizarValidadeParaLote(dadosProduto.validade),
-                        sei: dadosProduto.sei || null,
-                        empenho: dadosProduto.empenho || null,
-                        quantidade_inicial: qtdLote,
-                        quantidade_atual: qtdLote
-                    };
-                    const respLoteEdit = await fetch(`${SUPABASE_URL}/rest/v1/lotes_produto`, {
-                        method: 'POST',
-                        headers: headersLote,
-                        body: JSON.stringify(payloadLoteEdit)
-                    });
-                    if (!respLoteEdit.ok) {
-                        console.error('Erro ao salvar lote em lotes_produto:', respLoteEdit.status, await respLoteEdit.text());
-                    }
-                }
-
-                const historicoRegistrado = await registrarHistoricoEstoque(
-                    'Edição',
-                    `Produto "${dadosProduto.produto}" (ID #${idEditando})${loteInputValor ? ` [Lote: ${loteInputValor}]` : ''}. Alterações: ${JSON.stringify({
-                        antes: produtoAnterior,
-                        depois: dadosProduto
-                    })}`
-                );
-
-                if (!historicoRegistrado) {
-                    console.error('Produto atualizado, mas o histórico não foi confirmado.');
-                }
-
-                if (acoesEditarExcluir) {
-                    acoesEditarExcluir.resetarModoEdicao();
-                }
-                if (secaoCadastro) {
-                    secaoCadastro.style.display = 'none';
-                }
-                if (typeof buscarProdutos === 'function') {
-                    await buscarProdutos(true);
-                }
-                return;
-            }
-
-            const novoProduto = {
-                ...dadosProduto,
-                cadastrado_por: responsavel
-            };
-            const nomeNormalizadoNovo = normalizarTextoProduto(novoProduto.produto);
-            const urlBusca = `${SUPABASE_URL}/rest/v1/produtos?select=id,produto`;
-            const resBusca = await fetch(urlBusca, {
-                method: 'GET',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'apikey': SUPABASE_KEY,
-                    'Authorization': `Bearer ${authTokenSubmit}`
-                }
+        if (typeof registrarHistoricoEstoque === 'function') {
+            await registrarHistoricoEstoque({
+                tipo: 'EXCLUSÃO',
+                produto_id: pid,
+                produto_nome: nomeProd,
+                quantidade: produtoObj.quantidade ?? 0,
+                unidade: produtoObj.un_medida ?? produtoObj.unidade ?? 'UN',
+                detalhe: 'Produto excluído do inventário'
             });
-
-            if (resBusca.ok) {
-                const existentes = await resBusca.json();
-                const jaExiste = Array.isArray(existentes) && existentes.some(
-                    (item) => normalizarTextoProduto(item.produto) === nomeNormalizadoNovo
-                );
-
-                if (jaExiste) {
-                    alert(`O produto "${novoProduto.produto}" já está cadastrado!`);
-                    return;
-                }
-            }
-
-            const resposta = await fetch(`${SUPABASE_URL}/rest/v1/produtos`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'apikey': SUPABASE_KEY,
-                    'Authorization': `Bearer ${authTokenSubmit}`,
-                    'Prefer': 'return=representation'
-                },
-                body: JSON.stringify(novoProduto)
-            });
-
-            if (!resposta.ok) {
-                const erro = await resposta.json();
-                if (erro.code === '23505') {
-                    alert(`O produto "${novoProduto.produto}" já está cadastrado!`);
-                    return;
-                }
-                console.error("Erro ao salvar produto: ", erro);
-                return;
-            }
-
-            const salvo = await resposta.json();
-            const produtoCriado = Array.isArray(salvo) ? salvo.at(0) : salvo;
-            const loteCadastroValor = loteInputValor || '';
-            const qtdInicialLote = Number(novoProduto.quantidade ?? 0);
-
-            if (produtoCriado?.id && (loteCadastroValor || qtdInicialLote > 0)) {
-                const payloadLote = {
-                    produto_id: formatarProdutoIdLote(produtoCriado.id),
-                    codigo_barras: novoProduto.codigo_barras || null,
-                    numero_lote: loteCadastroValor || null,
-                    validade: normalizarValidadeParaLote(novoProduto.validade),
-                    sei: novoProduto.sei || null,
-                    empenho: novoProduto.empenho || null,
-                    quantidade_inicial: qtdInicialLote,
-                    quantidade_atual: qtdInicialLote
-                };
-
-                const respLote = await fetch(`${SUPABASE_URL}/rest/v1/lotes_produto`, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'apikey': SUPABASE_KEY,
-                        'Authorization': `Bearer ${authTokenSubmit}`,
-                        'Prefer': 'return=representation'
-                    },
-                    body: JSON.stringify(payloadLote)
-                });
-
-                if (!respLote.ok) {
-                    console.error('Erro ao salvar lote em lotes_produto:', respLote.status, await respLote.text());
-                }
-            }
-
-            const historicoRegistrado = await registrarHistoricoEstoque(
-                'Cadastro',
-                `Produto cadastrado${loteCadastroValor ? ` [Lote: ${loteCadastroValor}]` : ''}. Dados: ${JSON.stringify(novoProduto)}.`
-            );
-
-            if (!historicoRegistrado) {
-                console.error('Produto cadastrado, mas o histórico não foi confirmado.');
-            }
-            formularioCadastro.reset();
-            if (secaoCadastro) {
-                secaoCadastro.style.display = 'none';
-            }
-            if (typeof buscarProdutos === 'function') {
-                await buscarProdutos(true);
-            }
-        } catch (err) {
-            console.error("Erro na requisição: ", err);
         }
-    });
+
+        if (typeof buscarProdutos === 'function') {
+            await buscarProdutos(true);
+        }
+        if (typeof renderizarHistoricoEstoque === 'function') {
+            await renderizarHistoricoEstoque();
+        }
+        if (typeof atualizarTotaisMesCards === 'function') {
+            await atualizarTotaisMesCards();
+        }
+    } catch (erro) {
+        console.error('Erro ao excluir produto:', erro);
+        alert('Erro de conexão ao excluir o produto.');
+    }
 }
+
+function inicializarEventosProdutos() {
+    const form = typeof formularioCadastro !== 'undefined' && formularioCadastro
+        ? formularioCadastro
+        : document.querySelector('.form-cadastro');
+
+    if (form && form.dataset.submitProdutosAnexado !== '1') {
+        form.dataset.submitProdutosAnexado = '1';
+        form.addEventListener('submit', cadastrarOuEditarProduto);
+    }
+
+    preencherInputLoteSugerido();
+}
+
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', inicializarEventosProdutos);
+} else {
+    inicializarEventosProdutos();
+}
+
+window.prepararFormularioCadastro = prepararFormularioCadastro;
+window.iniciarEdicaoProduto = iniciarEdicaoProduto;
+window.excluirProdutoPorId = excluirProdutoPorId;
+window.sincronizarProdutoComLotes = sincronizarProdutoComLotes;
+window.normalizarValidadeParaLote = normalizarValidadeParaLote;
+window.formatarProdutoIdLote = formatarProdutoIdLote;
