@@ -40,17 +40,42 @@ function iniciarLeitorCodigoBarras() {
     const APROVADORES_SAIDA = [
         'thiago.bernardes@londrina.pr.gov.br',
         '8b55eb51-13e2-4e47-9569-d748c97e0000',
-        'thiago'
+        'thiago',
+        'thaisa.gabriela@londrina.pr.gov.br',
+        '2e2676ef-3941-4564-b078-2bf29f15c004',
+        'thaisa',
+        'taisa'
     ];
 
+    const normalizarTextoPermissao = (v) => String(v || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .trim()
+        .toLowerCase();
+
     const ehAprovadorSaida = () => {
-        const refUsuario = String(
-            localStorage.getItem('usuarioEmail') ||
-            localStorage.getItem('usuarioId') ||
-            (typeof obterNomeUsuarioAtual === 'function' ? obterNomeUsuarioAtual() : '') ||
-            ''
-        ).trim().toLowerCase();
-        return APROVADORES_SAIDA.some((item) => refUsuario && refUsuario.includes(String(item).toLowerCase()));
+        let emailToken = '';
+        let subToken = '';
+        try {
+            const rawToken = localStorage.getItem('tokenEstoque') || '';
+            if (rawToken.split('.').length === 3) {
+                const payload = JSON.parse(atob(rawToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+                emailToken = payload.email || '';
+                subToken = payload.sub || '';
+            }
+        } catch (_) {}
+
+        const refsUsuario = [
+            localStorage.getItem('usuarioEmail'),
+            localStorage.getItem('usuarioId'),
+            typeof obterNomeUsuarioAtual === 'function' ? obterNomeUsuarioAtual() : '',
+            emailToken,
+            subToken
+        ].map(normalizarTextoPermissao).filter(Boolean);
+
+        return refsUsuario.some((ref) =>
+            APROVADORES_SAIDA.some((item) => ref.includes(normalizarTextoPermissao(item)))
+        );
     };
 
     const montarFiltroCodigo = (codigoRaw) => {
