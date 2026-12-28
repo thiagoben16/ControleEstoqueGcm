@@ -19,6 +19,41 @@ function normalizarTextoRelatorio(texto) {
         .trim();
 }
 
+function ehUsuarioAprovadorRelatorio() {
+    const aprovadores = [
+        'thiago.bernardes@londrina.pr.gov.br',
+        '8b55eb51-13e2-4e47-9569-d748c97e0000',
+        'thiago',
+        'thaisa.gabriela@londrina.pr.gov.br',
+        '2e2676ef-3941-4564-b078-2bf29f15c004',
+        'thaisa',
+        'taisa'
+    ];
+
+    let emailToken = '';
+    let subToken = '';
+    try {
+        const rawToken = localStorage.getItem('tokenEstoque') || (typeof token !== 'undefined' ? token : '');
+        if (rawToken && rawToken.split('.').length === 3) {
+            const payload = JSON.parse(atob(rawToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+            emailToken = payload.email || '';
+            subToken = payload.sub || '';
+        }
+    } catch (_) {}
+
+    const refsUsuario = [
+        localStorage.getItem('usuarioEmail'),
+        localStorage.getItem('usuarioId'),
+        typeof obterNomeUsuarioAtual === 'function' ? obterNomeUsuarioAtual() : '',
+        emailToken,
+        subToken
+    ].map(normalizarTextoRelatorio).filter(Boolean);
+
+    return refsUsuario.some((ref) =>
+        aprovadores.some((item) => ref.includes(normalizarTextoRelatorio(item)))
+    );
+}
+
 function parseDataValidadeRelatorio(validadeStr) {
     if (!validadeStr) return null;
     const limpo = String(validadeStr).trim();
@@ -223,6 +258,7 @@ function iniciarRelatoriosEstoque() {
 
         try {
             const authToken = obterTokenValidoRelatorio();
+            const podeAprovar = ehUsuarioAprovadorRelatorio();
             const headers = {
                 'Content-Type': 'application/json',
                 'apikey': SUPABASE_KEY,
@@ -589,7 +625,10 @@ function iniciarRelatoriosEstoque() {
                                                 <td style="padding:8px;border:1px solid #e2e8f0;font-weight:700;">${e.quantidade_entregue || 0}</td>
                                                 <td style="padding:8px;border:1px solid #e2e8f0;">${e.responsavel || '-'}</td>
                                                 <td style="padding:8px;border:1px solid #e2e8f0;">
-                                                    <button type="button" class="btn-confirmar-saida-pendente" data-id="${e.id}" style="padding:5px 10px;border:0;border-radius:6px;background:#16a34a;color:#fff;font-weight:700;cursor:pointer;">Confirmar</button>
+                                                    ${podeAprovar
+                                                        ? `<button type="button" class="btn-confirmar-saida-pendente" data-id="${e.id}" style="padding:5px 10px;border:0;border-radius:6px;background:#16a34a;color:#fff;font-weight:700;cursor:pointer;">Confirmar</button>`
+                                                        : `<span style="display:inline-block;padding:4px 8px;border-radius:6px;background:#fef3c7;color:#92400e;font-size:12px;font-weight:700;">Aguardando aprovação</span>`
+                                                    }
                                                 </td>
                                             </tr>
                                         `).join('')}
