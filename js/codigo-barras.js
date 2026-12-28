@@ -275,7 +275,9 @@ function iniciarLeitorCodigoBarras() {
     agendarSincronizacaoVisibilidade();
 
     async function buscarProdutoPorNomeOuId(termoRaw, authToken) {
-        const termo = limpar(termoRaw);
+        const termo = String(termoRaw || '').replace(/\s+/g, ' ').trim();
+        if (!termo) return null;
+
         const resp = await fetch(
             `${SUPABASE_URL}/rest/v1/produtos?select=*&produto=ilike.${encodeURIComponent(termo)}`,
             { headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${authToken}` } }
@@ -286,12 +288,14 @@ function iniciarLeitorCodigoBarras() {
         }
         const lista = await resp.json();
         if (!Array.isArray(lista) || lista.length === 0) return null;
-        return lista.find((item) => String(item.produto || '').trim().toLowerCase() === termo.toLowerCase()) || lista[0];
+
+        const normalizarNome = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        return lista.find((item) => normalizarNome(item.produto) === normalizarNome(termo)) || lista[0];
     }
 
     document.getElementById('produto')?.addEventListener('change', async (e) => {
         if (!ehSaida()) return;
-        const nomeProd = limpar(e.target?.value);
+        const nomeProd = String(e.target?.value || '').trim();
         if (!nomeProd) {
             await atualizarOpcoesLoteSaida('');
             return;
@@ -457,7 +461,7 @@ function iniciarLeitorCodigoBarras() {
         if (!ehMov()) return;
         const inputProduto = document.getElementById('produto');
         const inputQtd = document.getElementById('quantidade');
-        const nomeProduto = limpar(inputProduto?.value);
+        const nomeProduto = String(inputProduto?.value || '').trim();
         const qtdAdd = parseInt(inputQtd?.value || '1', 10);
 
         if (!nomeProduto || isNaN(qtdAdd) || qtdAdd <= 0) {
