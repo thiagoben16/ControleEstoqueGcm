@@ -1,4 +1,4 @@
-const SUPABASE_URL = 'https://yocwfjcvobcojijtwlpj.supabase.co';
+const SUPABASE_URL = 'https://ynoqfjyvbpkcvjiphmly.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InlvY3dmamN2b2Jjb2ppanR3bHBqIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjcwMjEzNzMsImV4cCI6MjA4MjU5NzM3M30.t_zP90b844_5R1g392u6I9d2a1b4E88B0v7_C19aX90';
 const token = localStorage.getItem('tokenEstoque');
 const responsavel = localStorage.getItem('usuarioNome');
