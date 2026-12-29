@@ -1,805 +1,334 @@
-function normalizarTextoProduto(texto) {
-    return String(texto || '')
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .toLowerCase()
-        .replace(/\s*\/\s*/g, '/')
-        .replace(/\s+/g, ' ')
-        .trim();
-}
+(function inicializarIndexEstoque() {
+    let timerRefreshToken = null;
 
-function formatarValidadePadrao(validadeStr) {
-    if (!validadeStr) return 'Indeterminado';
-    const limpo = String(validadeStr).trim();
-    if (!limpo || /indet[er]{2,}minado/i.test(limpo)) {
-        return 'Indeterminado';
-    }
-    return limpo;
-}
-
-function resumirIdProduto(id) {
-    const str = String(id ?? '-');
-    if (str.length <= 12) return str;
-    return `${str.slice(0, 8)}…`;
-}
-
-const tabela = document.querySelector('.tabela-responsiva');
-const listaHistorico = document.querySelector('#lista-historico-estoque');
-
-function colocarBarraDERolagem(tab, alturaMax = '420px') {
-    if (!tab) return;
-    tab.style.maxHeight = alturaMax;
-    tab.style.overflowY = 'auto';
-}
-
-function calculaStatus(qtdBruta, statusAtual) {
-    const qtd = Number(String(qtdBruta).replace(',', '.'));
-    if (Number.isNaN(qtd) || qtd < 0) {
-        return { valido: false, qtd: 0, status: statusAtual };
+    function escaparHtmlIndex(valor) {
+        return String(valor ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
     }
 
-    let status = statusAtual || 'ok';
-    if (qtd === 0) status = 'Comprar';
-    else if (qtd <= 5) status = 'Comprar';
-
-    return ({ valido: true, qtd, status });
-}
-
-function sincronizaEstatus() {
-    if (!inputQuantidadeCadastrada || !inputStatuts) return;
-    const resultado = calculaStatus(inputQuantidadeCadastrada.value, inputStatuts.value);
-    if (!resultado.valido) return resultado;
-    inputStatuts.value = resultado.status;
-    if (totalRegistros) totalRegistros.textContent = String(resultado.qtd);
-
-    return resultado;
-}
-
-function atualizarCardsMovimentacao(historico = []) {
-    const normalizarTipo = (t) =>
-        String(t || '')
-            .normalize('NFD')
-            .replace(/[\u0300-\u036f]/g, '')
-            .trim()
-            .toLowerCase();
-
-    let totalEntradas = 0;
-    let totalSaidas = 0;
-
-    for (const item of historico) {
-        const qtd = Number(item.quantidade ?? item.qtd ?? 0) || 0;
-        const tipo = normalizarTipo(item.tipo ?? item.movimentacao ?? item.acao);
-
-        if (tipo.includes('entrada')) totalEntradas += qtd;
-        else if (tipo.includes('saida') || tipo.includes('retir')) totalSaidas += qtd;
+    function formatarDataLocalIso(valor) {
+        if (!valor) return '';
+        const dt = new Date(valor);
+        if (Number.isNaN(dt.getTime())) return String(valor).slice(0, 10);
+        const ano = dt.getFullYear();
+        const mes = String(dt.getMonth() + 1).padStart(2, '0');
+        const dia = String(dt.getDate()).padStart(2, '0');
+        return `${ano}-${mes}-${dia}`;
     }
 
-    const cardEntrada = document.getElementById('total-entradas');
-    const cardSaida = document.getElementById('total-saidas');
-
-    if (cardEntrada) cardEntrada.textContent = String(totalEntradas);
-    if (cardSaida) cardSaida.textContent = String(totalSaidas);
-}
-
-function gerarComprovanteSaida(dados) {
-    const listaItens = Array.isArray(dados.itens) && dados.itens.length
-        ? dados.itens
-        : Array.of({ material: dados.material, quantidade: dados.quantidade, numero_lote: dados.numero_lote || dados.lote || '-' });
-
-    const linhasItens = listaItens
-        .map((it) => `<tr><td>${it.material || ''}</td><td>${it.numero_lote || it.lote || '-'}</td><td>${it.quantidade ?? ''}</td></tr>`)
-        .join('');
-
-    const janela = window.open('', '_blank', 'width=720,height=640');
-    if (!janela) {
-        alert('Permita pop-ups no navegador para abrir o comprovante.');
-        return;
+    function calculaStatus(quantidade, estoqueMinimo) {
+        const qtd = Number(quantidade) || 0;
+        const min = Number(estoqueMinimo) || 0;
+        if (qtd <= 0) return 'Sem Estoque';
+        if (min > 0 && qtd <= min) return 'Estoque Baixo';
+        if (qtd <= 5) return 'Comprar';
+        return 'Normal';
     }
 
-    const dataHora = new Date(dados.criado_em || Date.now()).toLocaleString('pt-BR');
-    janela.document.write(`<!DOCTYPE html>
-<html lang="pt-BR">
-<head>
-  <meta charset="UTF-8" />
-  <title>Comprovante de Saída</title>
-  <style>
-    body { font-family: "Segoe UI", sans-serif; padding: 28px; color: #111827; }
-    h1 { font-size: 18px; margin-bottom: 4px; }
-    p { font-size: 13px; color: #4b5563; margin-bottom: 16px; }
-    table { width: 100%; border-collapse: collapse; margin: 16px 0; }
-    th, td { border: 1px solid #d1d5db; padding: 8px 10px; text-align: left; font-size: 13px; }
-    th { background: #f3f4f6; }
-    .assinaturas { display: flex; gap: 32px; margin-top: 48px; }
-    .assinaturas div { flex: 1; border-top: 1px solid #111827; padding-top: 6px; font-size: 12px; text-align: center; }
-    @media print { button { display: none; } }
-  </style>
-</head>
-<body>
-  <h1>Comprovante de Saída de Material</h1>
-  <p>Controle de Estoque — Entrega por Unidade</p>
-  <table>
-    <tr><th>Protocolo</th><td colspan="2">${dados.id || '-'}</td></tr>
-    <tr><th>Data / Hora</th><td colspan="2">${dataHora}</td></tr>
-    <tr><th>Competência</th><td colspan="2">${dados.competencia}</td></tr>
-    <tr><th>Unidade destino</th><td colspan="2">${dados.unidadeNome}</td></tr>
-    <tr><th>Produto enviado</th><th>Lote</th><th>Quantidade</th></tr>
-    ${linhasItens}
-    <tr><th>Operador do sistema</th><td colspan="2">${dados.responsavel}</td></tr>
-  </table>
-  <div class="assinaturas">
-    <div>${dados.responsavel}<br />Expedição / Estoque</div>
-    <div>Recebedor — ${dados.unidadeNome}<br />Nome / Matrícula</div>
-  </div>
-  <button onclick="window.print()">Imprimir / Salvar PDF</button>
-</body>
-</html>`);
-    janela.document.close();
-}
+    function sincronizaEstatus() {
+        const inputQtd = document.getElementById('quantidade');
+        const inputMin = document.getElementById('estoque-minimo') || document.getElementById('estoque_minimo');
+        const alvoStatus = typeof inputStatus !== 'undefined' && inputStatus
+            ? inputStatus
+            : document.getElementById('status');
 
-atualizarCardsMovimentacao([]);
+        if (!inputQtd || !alvoStatus) return;
+        const qtd = Number(inputQtd.value) || 0;
+        const min = inputMin ? (Number(inputMin.value) || 0) : 0;
+        alvoStatus.value = calculaStatus(qtd, min);
+    }
 
-document.addEventListener('DOMContentLoaded', () => {
-    pegarNomeDoUsuario();
-    movimentarBotao(botoesCadastro);
-    abrirFormulario(secaoCadastro, btnCadastrar);
-    fecharFormulario(secaoCadastro, btnFecharForm);
-    acoesEditarExcluir = iniciarAcoesEditarExcluir(() => buscarProdutos());
-    enviandoFormulario(formularioCadastro);
-    iniciarTabelaProdutos();
-    iniciarMovimentacaoEstoque();
-    iniciarRelatorioEstoque();
-    renderizarHistoricoEstoque();
-    inputQuantidadeCadastrada?.addEventListener('input', sincronizaEstatus);
-    colocarBarraDERolagem(tabela);
-    colocarBarraDERolagem(listaHistorico);
-    iniciarLeitorCodigoBarras();
-    formularioCadastro?.addEventListener('reset', () => {
-        setTimeout(() => {
-            document.getElementById('codigo-barras')?.focus();
-        }, 0);
-    });
-});
+    function gerarComprovanteSaida(dados = {}) {
+        const janela = window.open('', '_blank', 'width=720,height=600');
+        if (!janela) return;
 
-(function conectarCardsAoSupabase() {
-    const original =
-        typeof registrarHistoricoEstoque === 'function'
-            ? registrarHistoricoEstoque
-            : null;
+        const id = escaparHtmlIndex(dados.id ?? '-');
+        const unidadeNome = escaparHtmlIndex(dados.unidade_nome || dados.unidade || '-');
+        const material = escaparHtmlIndex(dados.produto_nome || dados.material || '-');
+        const quantidade = escaparHtmlIndex(dados.quantidade ?? 0);
+        const responsavelComprovante = escaparHtmlIndex(
+            dados.responsavel
+            || dados.usuario
+            || (typeof obterNomeUsuarioAtual === 'function' ? obterNomeUsuarioAtual() : 'Sistema')
+        );
+        const dataEmissao = escaparHtmlIndex(new Date().toLocaleString('pt-BR'));
 
-    const normalizar = (v) =>
-        String(v || '')
-            .normalize('NFD')
-            .replace(/[\u0300-\u036f]/g, '')
-            .trim()
-            .toLowerCase();
+        janela.document.write(`
+            <!doctype html>
+            <html lang="pt-BR">
+            <head>
+                <meta charset="utf-8">
+                <title>Comprovante de Saída #${id}</title>
+                <style>
+                    body { font-family: Arial, sans-serif; padding: 24px; color: #111; }
+                    h2 { margin-top: 0; }
+                    .linha { margin: 8px 0; }
+                </style>
+            </head>
+            <body>
+                <h2>Comprovante de Saída de Material</h2>
+                <div class="linha"><strong>Protocolo:</strong> #${id}</div>
+                <div class="linha"><strong>Unidade:</strong> ${unidadeNome}</div>
+                <div class="linha"><strong>Material:</strong> ${material}</div>
+                <div class="linha"><strong>Quantidade:</strong> ${quantidade}</div>
+                <div class="linha"><strong>Responsável:</strong> ${responsavelComprovante}</div>
+                <div class="linha"><strong>Emitido em:</strong> ${dataEmissao}</div>
+                <script>window.print();<\/script>
+            </body>
+            </html>
+        `);
+        janela.document.close();
+    }
+
+    async function imprimirHistoricoAlteracoes(filtros = {}) {
+        const headers = typeof obterHeadersSupabase === 'function'
+            ? obterHeadersSupabase()
+            : { apikey: SUPABASE_KEY, Authorization: `Bearer ${SUPABASE_KEY}` };
+
+        let registros = [];
+        try {
+            const resp = await fetch(
+                `${SUPABASE_URL}/rest/v1/movimentacoes_estoque?select=*&order=id.desc&limit=200`,
+                { headers }
+            );
+            if (resp.ok) {
+                const dados = await resp.json();
+                registros = Array.isArray(dados) ? dados : [];
+            }
+        } catch (e) {
+            console.error('Erro ao buscar histórico para impressão:', e);
+        }
+
+        const de = filtros.de || '';
+        const ate = filtros.ate || '';
+
+        const filtrados = registros.filter((reg) => {
+            const diaIso = formatarDataLocalIso(reg.created_at || reg.data_hora);
+            if (de && diaIso && diaIso < de) return false;
+            if (ate && diaIso && diaIso > ate) return false;
+            return true;
+        });
+
+        const linhas = filtrados.map((reg) => {
+            const dataStr = escaparHtmlIndex(formatarDataLocalIso(reg.created_at || reg.data_hora) || '-');
+            const tipo = escaparHtmlIndex(reg.tipo || reg.acao || '-');
+            const produto = escaparHtmlIndex(reg.produto_nome || reg.detalhe || '-');
+            const qtd = escaparHtmlIndex(`${Number(reg.quantidade) || 0} ${reg.unidade || 'UN'}`);
+            const respNome = escaparHtmlIndex(reg.responsavel || reg.usuario || 'Não identificado');
+            return `<tr><td>${dataStr}</td><td>${tipo}</td><td>${produto}</td><td>${qtd}</td><td>${respNome}</td></tr>`;
+        }).join('');
+
+        const janela = window.open('', '_blank', 'width=900,height=650');
+        if (!janela) return;
+
+        janela.document.write(`
+            <!doctype html>
+            <html lang="pt-BR">
+            <head>
+                <meta charset="utf-8">
+                <title>Histórico de Alterações</title>
+                <style>
+                    body { font-family: Arial, sans-serif; padding: 20px; }
+                    table { width: 100%; border-collapse: collapse; }
+                    th, td { border: 1px solid #ccc; padding: 8px; text-align: left; }
+                </style>
+            </head>
+            <body>
+                <h2>Histórico de Movimentações e Alterações</h2>
+                <table>
+                    <thead>
+                        <tr><th>Data</th><th>Tipo</th><th>Produto / Detalhe</th><th>Quantidade</th><th>Responsável</th></tr>
+                    </thead>
+                    <tbody>${linhas || '<tr><td colspan="5">Sem registros no período.</td></tr>'}</tbody>
+                </table>
+                <script>window.print();<\/script>
+            </body>
+            </html>
+        `);
+        janela.document.close();
+    }
 
     async function atualizarTotaisMesCards() {
+        const cardEntradas = document.getElementById('total-entradas-mes') || document.querySelector('.total-entradas-mes');
+        const cardSaidas = document.getElementById('total-saidas-mes') || document.querySelector('.total-saidas-mes');
+        if (!cardEntradas && !cardSaidas) return;
+
+        const agora = new Date();
+        const inicioMes = new Date(agora.getFullYear(), agora.getMonth(), 1).toISOString();
+
+        const headers = typeof obterHeadersSupabase === 'function'
+            ? obterHeadersSupabase()
+            : { apikey: SUPABASE_KEY, Authorization: `Bearer ${SUPABASE_KEY}` };
+
         try {
-            const agora = new Date();
-            const competenciaAtual = `${agora.getFullYear()}-${String(agora.getMonth() + 1).padStart(2, '0')}`;
-            const inicioMes = new Date(agora.getFullYear(), agora.getMonth(), 1).toISOString();
-            const fimMes = new Date(agora.getFullYear(), agora.getMonth() + 1, 1).toISOString();
-            const authToken = localStorage.getItem('tokenEstoque') || token || SUPABASE_KEY;
-            const headers = {
-                'Content-Type': 'application/json',
-                'apikey': SUPABASE_KEY,
-                'Authorization': `Bearer ${authToken}`
-            };
-
-            const [respSaidas, respMovs] = await Promise.all([
-                fetch(
-                    `${SUPABASE_URL}/rest/v1/entregas_unidade?select=quantidade_entregue,competencia,status_aprovacao&competencia=eq.${encodeURIComponent(competenciaAtual)}`,
-                    { method: 'GET', headers }
-                ),
-                fetch(
-                    `${SUPABASE_URL}/rest/v1/movimentacoes_estoque?select=tipo,quantidade,detalhe,created_at&and=(created_at.gte.${encodeURIComponent(inicioMes)},created_at.lt.${encodeURIComponent(fimMes)})&order=id.desc&limit=500`,
-                    { method: 'GET', headers }
-                )
-            ]);
-
-            let saidasEntregas = 0;
-            if (respSaidas.ok) {
-                const linhasSaidas = await respSaidas.json();
-                if (Array.isArray(linhasSaidas)) {
-                    saidasEntregas = linhasSaidas
-                        .filter((item) => String(item.status_aprovacao || '').toLowerCase() !== 'pendente')
-                        .reduce((acc, item) => acc + (Number(item.quantidade_entregue ?? item.quantidade ?? 0) || 0), 0);
-                }
-            }
-
-            let entradasMovs = 0;
-            let saidasMovs = 0;
-            if (respMovs.ok) {
-                const linhasMovs = await respMovs.json();
-                if (Array.isArray(linhasMovs)) {
-                    const norm = (v) => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
-                    for (const item of linhasMovs) {
-                        const detalheRaw = String(item.detalhe || '');
-                        const detalhe = norm(detalheRaw);
-                        const tipo = norm(item.tipo);
-
-                        if (
-                            detalhe.includes('pendente') ||
-                            tipo.includes('pendente') ||
-                            tipo.includes('edicao') ||
-                            tipo.includes('cadastro') ||
-                            tipo.includes('exclusao') ||
-                            detalheRaw.includes('"depois"') ||
-                            detalheRaw.includes('"antes"')
-                        ) {
-                            continue;
-                        }
-
-                        const ehEntrada = tipo.includes('entrada') || /^entrada\b/.test(detalhe);
-                        const ehSaida =
-                            tipo.includes('saida') ||
-                            tipo.includes('retir') ||
-                            tipo.includes('entrega') ||
-                            tipo.includes('baixa') ||
-                            /^saida\b/.test(detalhe);
-
-                        if (!ehEntrada && !ehSaida) continue;
-
-                        const mDoisPontos = detalhe.match(/:\s*(\d+)\b/);
-                        const mDireto = detalhe.match(/(?:entrada|saida|retirada|entrega|baixa)\s*(?:de|:|em)?\s*(\d+)\b/);
-                        const mSaldo = detalhe.match(/\(saldo[^)]*?(\d+)\s*->\s*(\d+)\)/);
-
-                        let qtdItem = 0;
-                        if (mDoisPontos) {
-                            qtdItem = Number(mDoisPontos[1]) || 0;
-                        } else if (mDireto) {
-                            qtdItem = Number(mDireto[1]) || 0;
-                        } else if (Number(item.quantidade ?? item.qtd ?? 0) > 0) {
-                            qtdItem = Number(item.quantidade ?? item.qtd) || 0;
-                        } else if (mSaldo) {
-                            const antes = Number(mSaldo[1]) || 0;
-                            const depois = Number(mSaldo[2]) || 0;
-                            qtdItem = ehSaida ? Math.max(0, antes - depois) : Math.max(0, depois - antes);
-                        }
-
-                        if (ehEntrada) entradasMovs += qtdItem;
-                        else if (ehSaida) saidasMovs += qtdItem;
-                    }
-                }
-            }
-
-        totalEntradasMes = entradasMovs;
-        totalSaidasMes = Math.max(saidasEntregas, saidasMovs);
-        const cardsMes = document.querySelectorAll('.resumo-cards .card');
-        if (cardsMes && cardsMes.length >= 4) {
-            const valEntrada = cardsMes[2].querySelector('.card-valor');
-            const valSaida = cardsMes[3].querySelector('.card-valor');
-            if (valEntrada) valEntrada.textContent = String(totalEntradasMes);
-            if (valSaida) valSaida.textContent = String(totalSaidasMes);
-        }
-    
-        } catch (err) {
-            console.error('Erro ao atualizar saídas do mês nos cards:', err);
-        }
-    }
-
-    window.atualizarTotaisMesCards = atualizarTotaisMesCards;
-
-    registrarHistoricoEstoque = async function (acao, detalhe) {
-        try {
-            const texto = `${acao || ''} ${detalhe || ''}`;
-            const textoNormalizado = texto.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-
-            let tipo = String(acao || 'alteracao').toLowerCase();
-
-            if (textoNormalizado.includes('saida') || textoNormalizado.includes('retirada')) {
-                tipo = 'saida';
-            } else if (textoNormalizado.includes('entrada')) {
-                tipo = 'entrada';
-            }
-
-            const quantidadeEncontrada = String(detalhe || '').match(/(?:^(?:entrada|sa[ií]da)\s+de\s+|(?:quantidade|qtd)\s*:?\s*)(\d+)/i);
-            const quantidade = quantidadeEncontrada ? Number(quantidadeEncontrada[1]) : 0;
-            const authToken = localStorage.getItem('tokenEstoque') || SUPABASE_KEY;
-
-            const resposta = await fetch(`${SUPABASE_URL}/rest/v1/movimentacoes_estoque`, {
-                method: 'POST',
-                headers: {
-                    apikey: SUPABASE_KEY,
-                    Authorization: `Bearer ${authToken}`,
-                    'Content-Type': 'application/json',
-                    Prefer: 'return=minimal'
-                },
-                body: JSON.stringify({
-                    tipo,
-                    quantidade,
-                    usuario: obterNomeUsuarioAtual(),
-                    detalhe: String(detalhe || '')
-                })
-            });
-
-            if (!resposta.ok) {
-                const erro = await resposta.text();
-                throw new Error(`Erro ao registrar histórico (${resposta.status}): ${erro}`);
-            }
-
-            await atualizarTotaisMesCards();
-            await renderizarHistoricoEstoque();
-
-            return true;
-
-        } catch (erro) {
-            console.error('Falha ao registrar histórico:', erro);
-            alert(`Atenção: não foi possível registrar a alteração no histórico.\n${erro.message}`);
-            return false;
-        }
-    };
-
-    if (document.readyState === 'loading') {
-        document.addEventListener(
-            'DOMContentLoaded',
-            atualizarTotaisMesCards
-        );
-    } else {
-        atualizarTotaisMesCards();
-    }
-})();
-
-(() => {
-    const modal = document.querySelector('.container-cadastro-produto');
-    const btnFechar = document.getElementById('btn-fechar-form');
-    const campoBusca = document.getElementById('id-nome');
-
-    document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && modal && getComputedStyle(modal).display !== 'none') {
-            btnFechar?.click();
-        }
-
-        const tag = document.activeElement?.tagName;
-        const digitando = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
-        if (e.key === '/' && !digitando && campoBusca) {
-            e.preventDefault();
-            campoBusca.focus();
-            campoBusca.select();
-        }
-    });
-
-    modal?.addEventListener('click', (e) => {
-        if (e.target === modal) {
-            btnFechar?.click();
-        }
-    });
-
-    modal?.addEventListener('keydown', (e) => {
-        if (e.key !== 'Enter') return;
-        const alvo = e.target;
-        if (!(alvo instanceof HTMLInputElement)) return;
-        if (alvo.type === 'submit') return;
-
-        const form = alvo.form;
-        if (!form) return;
-
-        const campos = Array.from(form.querySelectorAll('input, select, textarea')).filter(
-            (el) => !el.disabled && el.type !== 'hidden' && getComputedStyle(el).display !== 'none'
-        );
-        const idx = campos.indexOf(alvo);
-        if (idx > -1 && idx < campos.length - 1) {
-            e.preventDefault();
-            campos[idx + 1].focus();
-        }
-    });
-
-    window.normalizarTexto = (texto = '') =>
-        String(texto)
-            .normalize('NFD')
-            .replace(/[\u0300-\u036f]/g, '')
-            .toLowerCase()
-            .trim();
-
-    window.parsearDataLocal = (valor = '') => {
-        const s = String(valor).trim();
-        let m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-        if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-
-        m = s.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
-        if (m) return new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
-
-        return null;
-    };
-
-    window.diasParaVencer = (valor = '') => {
-        const dt = window.parsearDataLocal(valor);
-        if (!dt || Number.isNaN(dt.getTime())) return null;
-        const hoje = new Date();
-        hoje.setHours(0, 0, 0, 0);
-        return Math.ceil((dt - hoje) / 86400000);
-    };
-
-    let timerToast;
-    window.mostrarToast = (mensagem, tipo = '') => {
-        let el = document.querySelector('.toast-estoque');
-        if (!el) {
-            el = document.createElement('div');
-            el.className = 'toast-estoque';
-            document.body.appendChild(el);
-        }
-        el.textContent = mensagem;
-        el.className = `toast-estoque visivel ${tipo}`.trim();
-        clearTimeout(timerToast);
-        timerToast = setTimeout(() => el.classList.remove('visivel'), 3000);
-    };
-})();
-
-(() => {
-    const h = (t, a = {}, f = []) => { const e = document.createElement(t); Object.entries(a).forEach(([k, v]) => (k === 'text' ? (e.textContent = v) : k === 'on' ? Object.entries(v).forEach(([ev, fn]) => e.addEventListener(ev, fn)) : e.setAttribute(k, v))); e.append(...f); return e; };
-    const val = (s) => { const m = String(s ?? '').trim().match(/^(\d{1,4})[\/\-](\d{1,2})[\/\-](\d{1,4})$/); if (!m || /indeterminado/i.test(s)) return null; const [a, mes, d] = m[1].length === 4 ? [+m[1], +m[2], +m[3]] : [+m[3] < 100 ? +m[3] + 2000 : +m[3], +m[2], +m[1]], dt = new Date(a, mes - 1, d), hoje = new Date(); hoje.setHours(0, 0, 0, 0); const dias = Math.floor((hoje - dt) / 86400000); return dt.getFullYear() === a && dt.getMonth() === mes - 1 && dt.getDate() === d && dias > 0 ? { dataBr: dt.toLocaleDateString('pt-BR'), dias } : null; };
-    const rep = (it) => { const q = +(it.quantidade ?? 0), min = +(it.estoque_minimo ?? 30); return q <= 0 ? { label: 'Comprar', cls: 'r', falta: Math.max(min - q, 1) } : q <= min ? { label: 'Estoque baixo', cls: 'y', falta: Math.max(min - q, 0) } : { label: 'OK', cls: 'g', falta: 0 }; };
-    const tpH = (r) => { const a = String(r.acao || '').toLowerCase(), d = String(r.detalhe || '').toLowerCase(), q = d.match(/(?:entrada|sa[ií]da)\s+de\s+(\d+)\b/i); return d.startsWith('entrada') ? { tipo: 'Entrada', cls: 'g', qtd: q ? +q[1] : null } : /^sa[ií]da/.test(d) ? { tipo: 'Saída', cls: 'r', qtd: q ? +q[1] : null } : a.includes('cadastro') ? { tipo: 'Cadastro', cls: 'b', qtd: null } : a.includes('edi') ? { tipo: 'Edição', cls: 'y', qtd: null } : a.includes('excl') ? { tipo: 'Exclusão', cls: 'r', qtd: null } : { tipo: r.acao || 'Outro', cls: 'b', qtd: null }; };
-
-    const abrir = (titulo, cols, campos, fn) => {
-        const w = window.open('', '_blank', 'width=1180,height=780');
-        if (!w) return alert('Permita pop-ups.');
-        const doc = w.document, c = {}, kpis = h('div', { class: 'k' }), tbody = h('tbody'), rod = h('div', { class: 'rod' });
-        doc.title = titulo;
-        doc.head.append(h('style', { text: '@page{size:A4 landscape;margin:9mm}*{box-sizing:border-box;font:11px Arial,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact}body{margin:0;padding:10px;background:#f8fafc;color:#1e293b}.top,.f,.k{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px}.top{justify-content:space-between;padding:10px 12px;border-radius:8px;background:#1e293b;color:#fff;border-bottom:3px solid #d69b35}.top b{font-size:16px}.btn{padding:7px 11px;border:0;border-radius:6px;background:#d69b35;font-weight:700;cursor:pointer}.sec{background:#475569;color:#fff}.f label{flex:1 1 130px;font-size:10px;color:#475569}.f input,.f select{width:100%;padding:5px;border:1px solid #cbd5e1;border-radius:5px}.k div{flex:1 1 110px;padding:7px 9px;background:#fff;border:1px solid #e2e8f0;border-radius:6px}.k b{display:block;font-size:16px}table{width:100%;border-collapse:collapse;background:#fff}th{background:#202b3a;color:#fff;text-align:left;padding:6px}td{padding:5px 6px;border-bottom:1px solid #e2e8f0}tr:nth-child(even) td{background:#f8fafc}.al{color:#b91c1c;font-weight:700}.p{padding:2px 6px;border-radius:9px;font-size:10px;font-weight:700}.g{background:#dcfce7;color:#166534}.y{background:#fef3c7;color:#92400e}.r{background:#fee2e2;color:#991b1b}.b{background:#e0f2fe;color:#075985}@media print{body{padding:0}.btn,.f{display:none!important}}' }));
-
-        const bar = h('div', { class: 'f' }, campos.map((x) => {
-            const el = x.op
-                ? h('select', {}, x.op.map((o) => h('option', { value: o === x.op[0] ? '' : o, text: o })))
-                : h('input', { type: x.tp || 'text', placeholder: x.ph || '' });
-            c[x.id] = el;
-            return h('label', {}, [x.lb, el]);
-        }));
-
-        const run = () => fn(
-            c,
-            (l) => kpis.replaceChildren(...l.map(([t, v]) => h('div', {}, [t, h('b', { text: String(v) })]))),
-            (rows) => tbody.replaceChildren(...rows.map((r) => h('tr', {}, r.map((v) => (
-                v?.p
-                    ? h('td', {}, [h('span', { class: `p ${v.p}`, text: v.t })])
-                    : h('td', { class: v?.c || '', text: String(v?.t ?? v ?? '-') })
-            ))))),
-            (t) => { rod.textContent = t; }
-        );
-
-        doc.body.append(
-            h('div', { class: 'top' }, [
-                h('div', {}, [h('b', { text: titulo }), ` • ${new Date().toLocaleString('pt-BR')} • ${localStorage.getItem('usuarioNome') || '-'}`]),
-                h('div', {}, [
-                    h('button', { class: 'btn sec', text: 'Limpar', on: { click: () => { Object.values(c).forEach((e) => { e.value = ''; }); run(); } } }),
-                    ' ',
-                    h('button', { class: 'btn', text: 'Imprimir', on: { click: () => w.print() } })
-                ])
-            ]),
-            bar,
-            kpis,
-            h('table', {}, [
-                h('thead', {}, [h('tr', {}, cols.map((t) => h('th', { text: t })))]),
-                tbody
-            ]),
-            rod
-        );
-
-        Object.values(c).forEach((e) => e.addEventListener(e.tagName === 'SELECT' ? 'change' : 'input', run));
-        run();
-    };
-
-    async function imprimirVencidosDetalhado() {
-        const headersAuth = {
-            apikey: SUPABASE_KEY,
-            Authorization: `Bearer ${localStorage.getItem('tokenEstoque') || SUPABASE_KEY}`
-        };
-        const [r, rLotes] = await Promise.all([
-            fetch(`${SUPABASE_URL}/rest/v1/produtos?select=*&order=id.desc`, { headers: headersAuth }),
-            fetch(`${SUPABASE_URL}/rest/v1/lotes_produto?select=produto_id,numero_lote,validade,quantidade_atual&order=id.asc`, { headers: headersAuth })
-        ]);
-        if (!r.ok) return alert('Erro ao carregar vencidos.');
-
-        const lotesLista = rLotes.ok ? await rLotes.json() : [];
-        const mapaLotes = new Map();
-        if (Array.isArray(lotesLista)) {
-            lotesLista.forEach((l) => {
-                const pid = String(l.produto_id ?? '').trim();
-                if (!pid) return;
-                const atual = mapaLotes.get(pid) || [];
-                const num = String(l.numero_lote || '').trim();
-                if (num) atual.push(num);
-                mapaLotes.set(pid, atual);
-            });
-        }
-
-        const dados = ((await r.json()) || [])
-            .map((it) => {
-                const lotesProd = mapaLotes.get(String(it.id ?? '').trim()) || [];
-                const loteTxt = lotesProd.length ? [...new Set(lotesProd)].join(', ') : (it.numero_lote || '-');
-                return { it: { ...it, lote_texto: loteTxt }, v: val(it.validade), s: rep(it) };
-            })
-            .filter((x) => x.v)
-            .sort((a, b) => b.v.dias - a.v.dias);
-
-        const uniq = (fn) => [...new Set(dados.map(fn).filter(Boolean))]
-            .sort((a, b) => a.localeCompare(b, 'pt-BR'));
-
-        abrir(
-            'Produtos Vencidos',
-            ['ID', 'Produto', 'Lote', 'Validade', 'Atraso', 'Qtd/Mín', 'Repor', 'Reposição', 'Local', 'Categoria', 'Patrimônio', 'SEI', 'Empenho', 'Barras', 'Cadastrado por'],
-            [
-                { id: 'q', lb: 'Buscar', ph: 'Produto, lote, SEI, empenho...' },
-                { id: 's', lb: 'Reposição', op: ['Todas', 'OK', 'Estoque baixo', 'Comprar'] },
-                { id: 'f', lb: 'Atraso', op: ['Todas', '1-30', '31-90', '91-180', '180+'] },
-                { id: 'l', lb: 'Local', op: ['Todos', ...uniq((x) => String(x.it.localizacao || '').trim())] },
-                { id: 'c', lb: 'Categoria', op: ['Todos', ...uniq((x) => String(x.it.categoria || '').trim())] }
-            ],
-            (c, k, rows, rod) => {
-                const q = c.q.value.trim().toLowerCase();
-                const fx = (d) => (d <= 30 ? '1-30' : d <= 90 ? '31-90' : d <= 180 ? '91-180' : '180+');
-
-                const filt = dados.filter(({ it, v, s }) =>
-                    (!q || [it.id, it.produto, it.lote_texto, it.patrimonio, it.sei, it.empenho, it.codigo_barras, it.cadastrado_por].join(' ').toLowerCase().includes(q)) &&
-                    (!c.s.value || s.label === c.s.value) &&
-                    (!c.f.value || fx(v.dias) === c.f.value) &&
-                    (!c.l.value || String(it.localizacao || '').trim() === c.l.value) &&
-                    (!c.c.value || String(it.categoria || '').trim() === c.c.value)
-                );
-
-                k([
-                    ['Itens', filt.length],
-                    ['Unidades', filt.reduce((a, x) => a + +(x.it.quantidade ?? 0), 0)],
-                    ['+90d', filt.filter((x) => x.v.dias > 90).length],
-                    ['Comprar', filt.filter((x) => x.s.label === 'Comprar').length],
-                    ['Repor', filt.reduce((a, x) => a + x.s.falta, 0)]
-                ]);
-
-                rows(filt.map(({ it, v, s }) => [
-                    `#${it.id}`,
-                    it.produto || '-',
-                    it.lote_texto || '-',
-                    { t: v.dataBr, c: 'al' },
-                    { t: `${v.dias}d`, c: 'al' },
-                    `${+(it.quantidade ?? 0)} ${it.un_medida || ''} / ${+(it.estoque_minimo ?? 30)}`.trim(),
-                    s.falta ? `+${s.falta}` : '0',
-                    { t: s.label, p: s.cls },
-                    it.localizacao || '-',
-                    it.categoria || '-',
-                    it.patrimonio || '-',
-                    it.sei || '-',
-                    it.empenho || '-',
-                    it.codigo_barras || '-',
-                    it.cadastrado_por || '-'
-                ]));
-
-                rod(`Exibindo ${filt.length} de ${dados.length}.`);
-            }
-        );
-    }
-
-    async function imprimirHistoricoAlteracoes() {
-        const authToken = localStorage.getItem('tokenEstoque') || SUPABASE_KEY;
-        const headersAuth = {
-            apikey: SUPABASE_KEY,
-            Authorization: `Bearer ${authToken}`
-        };
-
-        const [r, rProd] = await Promise.all([
-            fetch(
-                `${SUPABASE_URL}/rest/v1/movimentacoes_estoque?select=*&order=created_at.desc&limit=500`,
-                { headers: headersAuth }
-            ),
-            fetch(
-                `${SUPABASE_URL}/rest/v1/produtos?select=id,produto,numero_lote,categoria,un_medida&limit=1000`,
-                { headers: headersAuth }
-            )
-        ]);
-
-        if (!r.ok) return alert('Erro ao carregar histórico.');
-        const raw = await r.json();
-        const produtosLista = rProd.ok ? await rProd.json() : [];
-        const mapaProdutos = new Map(
-            (Array.isArray(produtosLista) ? produtosLista : []).map((p) => [String(p.id), p])
-        );
-
-        const dados = (Array.isArray(raw) ? raw : []).map((reg) => {
-            const dt = reg.created_at ? new Date(reg.created_at) : null;
-            const dataHora = dt ? dt.toLocaleString('pt-BR') : '-';
-            const iso = dt ? dt.toISOString().slice(0, 10) : '';
-            const detalheStr = String(reg.detalhe || '');
-            const matchLote = detalheStr.match(/\[Lote:\s*([^\]]+)\]/i);
-            const matchIdProd = detalheStr.match(/\b(?:produto[_\s-]?id|id)\s*[:=#]?\s*(\d+)\b/i);
-            const prodRef = reg.produto_id
-                ? mapaProdutos.get(String(reg.produto_id))
-                : (matchIdProd ? mapaProdutos.get(matchIdProd[1]) : null);
-
-            const loteTxt = matchLote
-                ? matchLote[1].trim()
-                : (prodRef?.numero_lote || '-');
-
-            const tipoNorm = String(reg.tipo || '')
-                .normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-            const detNorm = detalheStr
-                .normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-            const matchQtd = detNorm.match(/(?:entrada|saida|retirada)\b[^:\n]*:\s*(\d+)\b|(?:entrada|saida|retirada)\s+(?:de\s+)?(\d+)\b/i);
-            const qtdNumero = Number(reg.quantidade) || (matchQtd ? Number(matchQtd[1] || matchQtd[2]) : null);
-
-            let meta;
-            if (tipoNorm.includes('entrada') || detNorm.startsWith('entrada') || /\bentrada\b/.test(detNorm)) {
-                meta = { tipo: 'Entrada', cls: 'g', qtd: qtdNumero };
-            } else if (tipoNorm.includes('saida') || tipoNorm.includes('retir') || /^sa[ií]da/.test(detNorm) || /\b(saida|retirada)\b/.test(detNorm)) {
-                meta = { tipo: 'Saída', cls: 'r', qtd: qtdNumero };
-            } else {
-                meta = tpH({ ...reg, acao: reg.tipo });
-            }
-
-            const detalheComProduto = prodRef?.produto && !detNorm.includes(String(prodRef.produto).toLowerCase())
-                ? `${detalheStr} (${prodRef.produto})`
-                : detalheStr;
-
-            const regAdaptado = { ...reg, detalhe: detalheComProduto, dataHora, acao: reg.tipo, loteTxt };
-            return { reg: regAdaptado, iso, meta };
-        });
-
-        const users = [...new Set(dados.map((x) => String(x.reg.usuario || 'Não identificado').trim()))]
-            .sort((a, b) => a.localeCompare(b, 'pt-BR'));
-
-        abrir(
-            'Histórico de Alterações',
-            ['Data / Hora', 'Responsável', 'Tipo', 'Lote', 'Origem', 'Qtd.', 'Detalhamento'],
-            [
-                { id: 'q', lb: 'Buscar', ph: 'Produto, lote, usuário...' },
-                { id: 't', lb: 'Tipo', op: ['Todos', 'Entrada', 'Saída', 'Cadastro', 'Edição', 'Exclusão'] },
-                { id: 'u', lb: 'Responsável', op: ['Todos', ...users] },
-                { id: 'de', lb: 'De', tp: 'date' },
-                { id: 'ate', lb: 'Até', tp: 'date' }
-            ],
-            (c, k, rows, rod) => {
-                const q = c.q.value.trim().toLowerCase();
-
-                const filt = dados.filter(({ reg, iso, meta }) => {
-                    const u = String(reg.usuario || 'Não identificado').trim();
-                    return (!q || `${reg.dataHora || ''} ${u} ${reg.loteTxt || ''} ${reg.acao || ''} ${reg.detalhe || ''}`.toLowerCase().includes(q)) &&
-                        (!c.t.value || meta.tipo === c.t.value) &&
-                        (!c.u.value || u === c.u.value) &&
-                        (!c.de.value || (iso && iso >= c.de.value)) &&
-                        (!c.ate.value || (iso && iso <= c.ate.value));
-                });
-
-                k([
-                    ['Registros', filt.length],
-                    ['Entradas', filt.filter((x) => x.meta.tipo === 'Entrada').reduce((a, x) => a + (x.meta.qtd || 0), 0)],
-                    ['Saídas', filt.filter((x) => x.meta.tipo === 'Saída').reduce((a, x) => a + (x.meta.qtd || 0), 0)],
-                    ['Cadastros', filt.filter((x) => x.meta.tipo === 'Cadastro').length]
-                ]);
-
-                rows(filt.map(({ reg, meta }) => [
-                    reg.dataHora || '-',
-                    reg.usuario || 'Não identificado',
-                    { t: meta.tipo, p: meta.cls },
-                    reg.loteTxt || '-',
-                    reg.acao || '-',
-                    meta.qtd ?? '-',
-                    reg.detalhe || '-'
-                ]));
-
-                rod(`Exibindo ${filt.length} de ${dados.length}.`);
-            }
-        );
-    }
-
-    new MutationObserver(() => {
-        const modal = document.getElementById('modal-relatorio-estoque');
-        if (!modal) return;
-
-        modal.querySelectorAll('.relatorio-bloco').forEach((b) => {
-            const t = (b.querySelector('h3')?.textContent || '').toLowerCase();
-            if (t.includes('validade')) b.dataset.blocoRelatorio = 'vencidos';
-            if (t.includes('histórico')) b.dataset.blocoRelatorio = 'historico';
-        });
-
-        const acoes = modal.querySelector('.relatorio-acoes-topo');
-        const fechar = modal.querySelector('#btn-fechar-relatorio');
-
-        if (!acoes || modal.querySelector('#btn-imprimir-vencidos')) return;
-
-        acoes.insertBefore(
-            h('button', {
-                type: 'button',
-                id: 'btn-imprimir-vencidos',
-                class: 'btn-relatorio-secundario',
-                text: 'Imprimir Vencidos',
-                on: { click: imprimirVencidosDetalhado }
-            }),
-            fechar || null
-        );
-
-        acoes.insertBefore(
-            h('button', {
-                type: 'button',
-                id: 'btn-imprimir-historico',
-                class: 'btn-relatorio-secundario',
-                text: 'Imprimir Histórico',
-                on: { click: imprimirHistoricoAlteracoes }
-            }),
-            fechar || null
-        );
-    }).observe(document.body, { childList: true, subtree: true });
-
-    new MutationObserver(() => {
-        const modal = document.getElementById('modal-relatorio-estoque');
-        if (!modal) return;
-
-        modal.querySelectorAll('.relatorio-bloco').forEach((b) => {
-            const t = (b.querySelector('h3')?.textContent || '').toLowerCase();
-            if (t.includes('validade')) b.dataset.blocoRelatorio = 'vencidos';
-            if (t.includes('histórico')) b.dataset.blocoRelatorio = 'historico';
-        });
-
-        const acoes = modal.querySelector('.relatorio-acoes-topo');
-        const fechar = modal.querySelector('#btn-fechar-relatorio');
-
-        if (!acoes || modal.querySelector('#btn-imprimir-vencidos')) return;
-
-        acoes.insertBefore(
-            h('button', {
-                type: 'button',
-                id: 'btn-imprimir-vencidos',
-                class: 'btn-relatorio-secundario',
-                text: 'Imprimir Vencidos',
-                on: { click: imprimirVencidosDetalhado }
-            }),
-            fechar || null
-        );
-
-        acoes.insertBefore(
-            h('button', {
-                type: 'button',
-                id: 'btn-imprimir-historico',
-                class: 'btn-relatorio-secundario',
-                text: 'Imprimir Histórico',
-                on: { click: imprimirHistoricoAlteracoes }
-            }),
-            fechar || null
-        );
-    }).observe(document.body, { childList: true, subtree: true });
-})();
-
-document.getElementById('sair-program')?.addEventListener('click', () => {
-    ['tokenEstoque', 'refreshTokenEstoque', 'usuarioEmail', 'usuarioNome'].forEach((k) => localStorage.removeItem(k));
-    window.location.replace('login.html');
-});
-
-(() => {
-    let renovandoToken = false;
-
-    async function renovarTokenEstoqueSilencioso() {
-        if (renovandoToken) return;
-        const refreshToken = localStorage.getItem('refreshTokenEstoque');
-        if (!refreshToken || typeof SUPABASE_URL === 'undefined' || typeof SUPABASE_KEY === 'undefined') return;
-
-        renovandoToken = true;
-        try {
-            const resp = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'apikey': SUPABASE_KEY
-                },
-                body: JSON.stringify({ refresh_token: refreshToken })
-            });
-
+            const resp = await fetch(
+                `${SUPABASE_URL}/rest/v1/movimentacoes_estoque?select=tipo,quantidade,created_at&created_at=gte.${encodeURIComponent(inicioMes)}`,
+                { headers }
+            );
             if (!resp.ok) return;
-            const dados = await resp.json();
-            if (dados.access_token) {
-                localStorage.setItem('tokenEstoque', dados.access_token);
+
+            const lista = await resp.json();
+            if (!Array.isArray(lista)) return;
+
+            let entradas = 0;
+            let saidas = 0;
+            for (const item of lista) {
+                const tipo = String(item.tipo || '').toUpperCase();
+                const qtd = Number(item.quantidade) || 0;
+                if (tipo.includes('ENTRADA')) entradas += qtd;
+                if (tipo.includes('SAÍDA') || tipo.includes('SAIDA')) saidas += qtd;
             }
-            if (dados.refresh_token) {
-                localStorage.setItem('refreshTokenEstoque', dados.refresh_token);
-            }
-        } catch (err) {
-            console.warn('Não foi possível renovar o token agora:', err);
-        } finally {
-            renovandoToken = false;
+
+            totalEntradasMes = entradas;
+            totalSaidasMes = saidas;
+
+            if (cardEntradas) cardEntradas.textContent = String(entradas);
+            if (cardSaidas) cardSaidas.textContent = String(saidas);
+        } catch (e) {
+            console.error('Erro ao atualizar totais do mês:', e);
         }
     }
 
-    document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible') {
-            renovarTokenEstoqueSilencioso();
+    function conectarCardsAoSupabase() {
+        const registroOriginal = typeof window.registrarHistoricoEstoque === 'function'
+            ? window.registrarHistoricoEstoque
+            : registrarHistoricoEstoque;
+
+        window.registrarHistoricoEstoque = async function (tipoOuDados, produtoNome, quantidade, unidade, detalhe) {
+            const ok = typeof registroOriginal === 'function'
+                ? await registroOriginal(tipoOuDados, produtoNome, quantidade, unidade, detalhe)
+                : false;
+
+            if (ok) {
+                await atualizarTotaisMesCards();
+                if (typeof window.atualizarBadgeSaidasPendentes === 'function') {
+                    await window.atualizarBadgeSaidasPendentes();
+                }
+            }
+            return ok;
+        };
+
+        registrarHistoricoEstoque = window.registrarHistoricoEstoque;
+    }
+
+    function anexarBotoesRelatorio() {
+        const areas = document.querySelectorAll('.relatorio-acoes-topo, .acoes-relatorio, .cabecalho-acoes');
+        areas.forEach((area) => {
+            if (!area || area.dataset.btnRelatorioAnexado === '1') return;
+            area.dataset.btnRelatorioAnexado = '1';
+
+            if (!area.querySelector('#btn-abrir-relatorio-estoque')) {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.id = 'btn-abrir-relatorio-estoque';
+                btn.textContent = 'Relatório / Aprovações';
+                btn.innerHTML = 'Relatório / Aprovações <span class="badge-saidas-pendentes" style="display:none;">0</span>';
+                btn.addEventListener('click', () => {
+                    if (typeof window.abrirModalRelatorioEstoque === 'function') {
+                        window.abrirModalRelatorioEstoque();
+                    }
+                });
+                area.appendChild(btn);
+            }
+        });
+
+        const btnFecharLegado = document.getElementById('btn-fechar-relatorio');
+        if (btnFecharLegado && btnFecharLegado.dataset.bindFechar !== '1') {
+            btnFecharLegado.dataset.bindFechar = '1';
+            btnFecharLegado.addEventListener('click', () => {
+                if (typeof window.fecharModalRelatorioEstoque === 'function') {
+                    window.fecharModalRelatorioEstoque();
+                }
+            });
+        }
+    }
+
+    function iniciarObservadorRelatorio() {
+        anexarBotoesRelatorio();
+        if (!document.body) return;
+
+        let agendado = false;
+        const observer = new MutationObserver(() => {
+            if (agendado) return;
+            agendado = true;
+            requestAnimationFrame(() => {
+                agendado = false;
+                anexarBotoesRelatorio();
+                if (typeof window.atualizarBadgeSaidasPendentes === 'function') {
+                    window.atualizarBadgeSaidasPendentes();
+                }
+            });
+        });
+
+        observer.observe(document.body, { childList: true, subtree: true });
+
+        window.addEventListener('beforeunload', () => {
+            observer.disconnect();
+            if (timerRefreshToken) clearInterval(timerRefreshToken);
+        }, { once: true });
+    }
+
+    function renovarTokenEstoqueSilencioso() {
+        const renovar = async () => {
+            if (typeof obterTokenValidoConfig === 'function') {
+                const valido = obterTokenValidoConfig();
+                if (!valido) {
+                    console.warn('Token de estoque expirado ou ausente.');
+                }
+            }
+        };
+
+        renovar();
+        timerRefreshToken = setInterval(renovar, 30 * 60 * 1000);
+    }
+
+    document.addEventListener('DOMContentLoaded', async () => {
+        if (typeof pegarNomeDoUsuario === 'function') pegarNomeDoUsuario();
+
+        const listaBotoes = window.botoesCadastro || (typeof botoescadastro !== 'undefined' ? botoescadastro : null);
+        if (listaBotoes && typeof movimentarBotao === 'function') {
+            movimentarBotao(listaBotoes);
+        }
+
+        if (typeof secaoCadastro !== 'undefined' && secaoCadastro && typeof btnCadastrar !== 'undefined' && btnCadastrar) {
+            if (typeof abrirFormulario === 'function') abrirFormulario(secaoCadastro, btnCadastrar);
+            if (typeof btnFecharForm !== 'undefined' && btnFecharForm && typeof fecharFormulario === 'function') {
+                fecharFormulario(secaoCadastro, btnFecharForm);
+            }
+        }
+
+        if (typeof iniciarAcoesEditarExcluir === 'function') {
+            window.acoesEditarExcluir = iniciarAcoesEditarExcluir();
+            acoesEditarExcluir = window.acoesEditarExcluir;
+        }
+
+        if (typeof iniciarMovimentacaoEstoque === 'function') {
+            iniciarMovimentacaoEstoque();
+        }
+
+        const inputQtd = document.getElementById('quantidade');
+        const inputMin = document.getElementById('estoque-minimo') || document.getElementById('estoque_minimo');
+        if (inputQtd) inputQtd.addEventListener('input', sincronizaEstatus);
+        if (inputMin) inputMin.addEventListener('input', sincronizaEstatus);
+        sincronizaEstatus();
+
+        conectarCardsAoSupabase();
+        iniciarObservadorRelatorio();
+        renovarTokenEstoqueSilencioso();
+
+        if (typeof buscarProdutos === 'function') await buscarProdutos(true);
+        if (typeof renderizarHistoricoEstoque === 'function') await renderizarHistoricoEstoque();
+        await atualizarTotaisMesCards();
+        if (typeof window.atualizarBadgeSaidasPendentes === 'function') {
+            await window.atualizarBadgeSaidasPendentes();
         }
     });
 
-    setInterval(renovarTokenEstoqueSilencioso, 30 * 60 * 1000);
+    window.gerarComprovanteSaida = gerarComprovanteSaida;
+    window.imprimirHistoricoAlteracoes = imprimirHistoricoAlteracoes;
+    window.atualizarTotaisMesCards = atualizarTotaisMesCards;
 })();
