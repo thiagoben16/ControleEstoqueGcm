@@ -1,321 +1,937 @@
-(function inicializarRelatoriosEstoque() {
-    const APROVADORES_SAIDA_RELATORIO = Array.isArray(window.APROVADORES_SAIDA_GLOBAL)
-        ? window.APROVADORES_SAIDA_GLOBAL
-        : [
-            'thiago.bernardes@londrina.pr.gov.br',
-            '8b55eb51-13e2-4e47-9569-d748c97e0000',
-            'thaisa.gabriela@londrina.pr.gov.br',
-            'thaisa.melo@londrina.pr.gov.br',
-            '2e2676ef-3941-4564-b078-2bf29f15c004',
-            'thiago.bernardes@machsoft.com.br',
-            'thaisa.bernardes@machsoft.com.br',
-            'thiagobernardes3147@gmail.com'
-        ];
-
-    function obterHeadersRel(extra = {}) {
-         if (typeof obterHeadersSupabase === 'function') {
-             return obterHeadersSupabase(extra);
-         }
-         const authToken = localStorage.getItem('tokenEstoque') || token || SUPABASE_KEY;
-         const headers = { apikey: SUPABASE_KEY, Authorization: `Bearer ${authToken}` };
-         if (typeof extra === 'string' && extra.trim()) headers.Prefer = extra.trim();
-         else if (extra && typeof extra === 'object') Object.assign(headers, extra);
-         return headers;
-    }
-
-     
-    function escaparHtmlRel(valor) {
-        return String(valor ?? '')
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;')
-            .replace(/'/g, '&#39;');
-    }
-
-    function ehUsuarioAprovadorRelatorio() {
-        if (typeof ehUsuarioAprovadorGlobal === 'function') {
-            return ehUsuarioAprovadorGlobal();
-        }
-
-        const norm = (v) => String(v || '')
-            .normalize('NFD')
-            .replace(/[\u0300-\u036f]/g, '')
-            .trim()
-            .toLowerCase();
-
-        const refs = [
-            localStorage.getItem('usuarioEmail'),
-            localStorage.getItem('usuarioId')
-        ].map(norm).filter(Boolean);
-
-        return refs.some((r) => APROVADORES_SAIDA_RELATORIO.map(norm).includes(r));
-    }
-
-    function obterCompetenciaAtual() {
-        const agora = new Date();
-        const ano = agora.getFullYear();
-        const mes = String(agora.getMonth() + 1).padStart(2, '0');
-        return `${ano}-${mes}`;
-    }
-
-    async function buscarEntregasPorCompetencia(competencia) {
-        const comp = competencia || obterCompetenciaAtual();
-        const [ano, mes] = comp.split('-').map(Number);
-        if (!ano || !mes) return [];
-
-        const inicio = new Date(ano, mes - 1, 1, 0, 0, 0).toISOString();
-        const fim = new Date(ano, mes, 1, 0, 0, 0).toISOString();
-
+function obterTokenValidoRelatorio() {
+    const rawToken = localStorage.getItem('tokenEstoque') || (typeof token !== 'undefined' ? token : '');
+    if (rawToken && rawToken !== 'null' && rawToken !== 'undefined' && rawToken.split('.').length === 3) {
         try {
-            const resp = await fetch(
-                `${SUPABASE_URL}/rest/v1/entregas_unidade?select=*&created_at=gte.${encodeURIComponent(inicio)}&created_at=lt.${encodeURIComponent(fim)}&order=id.desc`,
-                { headers: obterHeadersRel() }
-            );
-            if (!resp.ok) return [];
-            const dados = await resp.json();
-            return Array.isArray(dados) ? dados : [];
-        } catch (e) {
-            console.error('Erro ao buscar entregas do relatório:', e);
-            return [];
-        }
-    }
-
-    async function atualizarBadgeSaidasPendentes() {
-        const badges = document.querySelectorAll('.badge-saidas-pendentes');
-        if (badges.length === 0) return;
-
-        try {
-            const resp = await fetch(
-                `${SUPABASE_URL}/rest/v1/entregas_unidade?select=id&status=eq.pendente`,
-                { headers: obterHeadersRel() }
-            );
-            if (!resp.ok) return;
-            const pendentes = await resp.json();
-            const total = Array.isArray(pendentes) ? pendentes.length : 0;
-
-            badges.forEach((badge) => {
-                badge.textContent = String(total);
-                badge.style.display = total > 0 ? 'inline-flex' : 'none';
-            });
+            const payload = JSON.parse(atob(rawToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+            if (!payload.exp || (payload.exp * 1000) > Date.now()) {
+                return rawToken;
+            }
         } catch (_) {}
     }
+    return SUPABASE_KEY;
+}
 
-    async function processarAprovacaoSaidaRelatorio(idEntrega, acao) {
-        if (!ehUsuarioAprovadorRelatorio()) {
-            alert('Apenas usuários aprovadores podem aprovar ou recusar saídas.');
-            return false;
+function normalizarTextoRelatorio(texto) {
+    return String(texto || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .trim();
+}
+
+function parseDataValidadeRelatorio(validadeStr) {
+    if (!validadeStr) return null;
+    const limpo = String(validadeStr).trim();
+    if (!limpo || /indeterminado/i.test(limpo)) return null;
+    let dia, mes, ano;
+    const matchBR = limpo.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+    const matchISO = limpo.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+    if (matchBR) {
+        dia = parseInt(matchBR[1], 10);
+        mes = parseInt(matchBR[2], 10);
+        ano = parseInt(matchBR[3], 10);
+        if (ano < 100) ano += 2000;
+    } else if (matchISO) {
+        ano = parseInt(matchISO[1], 10);
+        mes = parseInt(matchISO[2], 10);
+        dia = parseInt(matchISO[3], 10);
+    } else {
+        return null;
+    }
+    const data = new Date(ano, mes - 1, dia);
+    data.setHours(0, 0, 0, 0);
+    return isNaN(data.getTime()) ? null : data;
+}
+
+async function fetchTodasPaginasSupabase(urlBase, headers) {
+    const tamanhoPagina = 1000;
+    let offset = 0;
+    let acumulado = [];
+    const separador = urlBase.includes('?') ? '&' : '?';
+
+    while (true) {
+        const resp = await fetch(`${urlBase}${separador}limit=${tamanhoPagina}&offset=${offset}`, {
+            method: 'GET',
+            headers
+        });
+        if (!resp.ok) {
+            if (offset === 0) throw new Error(`Erro HTTP ${resp.status}`);
+            break;
         }
+        const lote = await resp.json();
+        if (!Array.isArray(lote) || lote.length === 0) break;
+        acumulado = acumulado.concat(lote);
+        if (lote.length < tamanhoPagina) break;
+        offset += tamanhoPagina;
+    }
+    return acumulado;
+}
 
-        const aprovador = typeof obterNomeUsuarioAtual === 'function'
-            ? obterNomeUsuarioAtual()
-            : (localStorage.getItem('usuarioNome') || 'Aprovador');
-
-        const statusAlvo = acao === 'aprovar' ? 'aprovada' : 'recusada';
-        const payload = {
-            status: statusAlvo,
-            aprovado_por: aprovador,
-            aprovado_em: new Date().toISOString()
-        };
-
-        const headers = obterHeadersRel({
-            'Content-Type': 'application/json',
-            Prefer: 'return=representation'
+async function atualizarSeloSaidasPendentes() {
+    try {
+        const botoes = Array.from(document.querySelectorAll('button, a')).filter((el) => {
+            const id = el.id || '';
+            const txt = normalizarTextoRelatorio(el.textContent || '');
+            return id === 'btn-relatorios' || id === 'btn-relatorio' || id === 'mostrarRelatorio' || txt.includes('mostrar relatorio');
         });
 
-        let resp = await fetch(
-            `${SUPABASE_URL}/rest/v1/entregas_unidade?id=eq.${encodeURIComponent(String(idEntrega))}`,
+        if (!botoes.length) return;
+
+        const authToken = obterTokenValidoRelatorio();
+        const resp = await fetch(
+            `${SUPABASE_URL}/rest/v1/entregas_unidade?select=id&status_aprovacao=eq.pendente`,
             {
-                method: 'PATCH',
-                headers,
-                body: JSON.stringify(payload)
+                method: 'GET',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'apikey': SUPABASE_KEY,
+                    'Authorization': `Bearer ${authToken}`
+                }
             }
         );
 
-        if (!resp.ok) {
-            resp = await fetch(
-                `${SUPABASE_URL}/rest/v1/entregas_unidade?id=eq.${encodeURIComponent(String(idEntrega))}`,
-                {
-                    method: 'PATCH',
-                    headers: obterHeadersRel({
-                        'Content-Type': 'application/json',
-                        Prefer: 'return=minimal'
-                    }),
-                    body: JSON.stringify({ status: statusAlvo })
-                }
-            );
-        }
+        if (!resp.ok) return;
+        const pendentes = await resp.json();
+        const total = Array.isArray(pendentes) ? pendentes.length : 0;
 
-        if (!resp.ok) {
-            const texto = await resp.text().catch(() => '');
-            alert(`Não foi possível ${acao === 'aprovar' ? 'aprovar' : 'recusar'} a saída (${resp.status}): ${texto}`);
-            return false;
-        }
+        botoes.forEach((btn) => {
+            if (getComputedStyle(btn).position === 'static') {
+                btn.style.position = 'relative';
+            }
+            btn.style.overflow = 'visible';
 
-        const linhas = await resp.json().catch(() => []);
-        const entrega = Array.isArray(linhas) && linhas[0] ? linhas[0] : { id: idEntrega };
+            let badge = btn.querySelector('.badge-saidas-pendentes');
+            if (total <= 0) {
+                if (badge) badge.remove();
+                return;
+            }
 
-        if (typeof registrarHistoricoEstoque === 'function') {
-            await registrarHistoricoEstoque({
-                tipo: acao === 'aprovar' ? 'SAÍDA APROVADA' : 'SAÍDA RECUSADA',
-                produto_id: entrega.produto_id ?? null,
-                produto_nome: entrega.produto_nome || entrega.material || `Entrega #${idEntrega}`,
-                quantidade: Number(entrega.quantidade) || 0,
-                unidade: entrega.unidade_nome || 'UN',
-                detalhe: `Decisão no relatório por ${aprovador}`
-            });
-        }
+            if (!badge) {
+                badge = document.createElement('span');
+                badge.className = 'badge-saidas-pendentes';
+                badge.style.cssText = [
+                    'position:absolute',
+                    'top:-8px',
+                    'right:-8px',
+                    'min-width:20px',
+                    'height:20px',
+                    'padding:0 6px',
+                    'border-radius:999px',
+                    'background:#dc2626',
+                    'color:#ffffff',
+                    'font-size:11px',
+                    'font-weight:800',
+                    'line-height:20px',
+                    'text-align:center',
+                    'box-shadow:0 2px 6px rgba(220,38,38,0.45)',
+                    'border:2px solid #ffffff',
+                    'pointer-events:none',
+                    'z-index:10'
+                ].join(';');
+                btn.appendChild(badge);
+            }
 
-        await atualizarBadgeSaidasPendentes();
-        await atualizarConteudoRelatorioEstoque();
-        if (typeof buscarProdutos === 'function') await buscarProdutos(true);
-        if (typeof renderizarHistoricoEstoque === 'function') await renderizarHistoricoEstoque();
-        return true;
+            badge.textContent = String(total);
+            btn.title = total === 1
+                ? '1 saída pendente aguardando confirmação'
+                : `${total} saídas pendentes aguardando confirmação`;
+        });
+    } catch (_) {}
+}
+
+window.atualizarSeloSaidasPendentes = atualizarSeloSaidasPendentes;
+
+function iniciarRelatoriosEstoque() {
+    if (window.__relatoriosEstoqueIniciado) return;
+    window.__relatoriosEstoqueIniciado = true;
+
+    let abaAtivaRelatorio = 'geral';
+
+    let modalRelatorio = document.getElementById('modal-relatorio-estoque');
+    if (!modalRelatorio) {
+        modalRelatorio = document.createElement('div');
+        modalRelatorio.id = 'modal-relatorio-estoque';
+        modalRelatorio.style.cssText = 'display:none;position:fixed;inset:0;background:rgba(15,23,42,0.75);z-index:9999;overflow-y:auto;padding:20px;';
+        document.body.appendChild(modalRelatorio);
     }
 
-    function garantirModalRelatorioEstoque() {
-        let modal = document.getElementById('modal-relatorio-estoque');
-        if (modal) return modal;
+    function ativarBotoesConfirmarSaidaPendente(container, filtrosAtuais) {
+        if (!container) return;
+        container.querySelectorAll('.btn-confirmar-saida-pendente').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+                const idEntrega = btn.dataset.id;
+                if (!idEntrega) return;
 
-        modal = document.createElement('div');
-        modal.id = 'modal-relatorio-estoque';
-        modal.className = 'modal-relatorio-estoque';
-        modal.style.cssText = [
-            'display:none',
-            'position:fixed',
-            'inset:0',
-            'z-index:1200',
-            'background:rgba(0,0,0,0.7)',
-            'justify-content:center',
-            'align-items:center',
-            'padding:1.5rem'
-        ].join(';');
+                btn.disabled = true;
+                btn.textContent = 'Aprovando...';
 
-        modal.innerHTML = `
-            <div class="modal-relatorio-conteudo" style="background:#fff;color:#111;width:100%;max-width:960px;max-height:90vh;overflow:auto;border-radius:12px;padding:1.5rem;">
-                <div class="relatorio-acoes-topo" style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap;margin-bottom:1rem;">
-                    <h3 style="margin:0;">Relatório de Saídas e Entregas</h3>
-                    <div style="display:flex;gap:0.5rem;align-items:center;">
-                        <input type="month" id="filtro-competencia-relatorio" value="${obterCompetenciaAtual()}">
-                        <button type="button" id="btn-imprimir-relatorio">Imprimir</button>
-                        <button type="button" id="btn-fechar-relatorio-estoque">Fechar</button>
-                    </div>
-                </div>
-                <div id="corpo-relatorio-estoque">Carregando...</div>
+                try {
+                    if (typeof window.confirmarSaidaPendente !== 'function') {
+                        throw new Error('O módulo de movimentação/código de barras não foi carregado. Recarregue a página antes de confirmar.');
+                    }
+                    await window.confirmarSaidaPendente(idEntrega);
+                    await atualizarSeloSaidasPendentes();
+                    await abrirRelatorio(filtrosAtuais);
+                } catch (err) {
+                    console.error('Erro ao confirmar saída pendente:', err);
+                    alert(err.message || 'Erro ao confirmar saída pendente.');
+                    btn.disabled = false;
+                    btn.textContent = 'Confirmar';
+                }
+            });
+        });
+    }
+
+    function aplicarTrocaAba(novaAba) {
+        abaAtivaRelatorio = novaAba;
+        const painelGeral = document.getElementById('painel-aba-geral');
+        const painelUnidades = document.getElementById('painel-aba-unidades');
+        const btnAbaGeral = document.getElementById('tab-rel-geral');
+        const btnAbaUnidades = document.getElementById('tab-rel-unidades');
+
+        if (!painelGeral || !painelUnidades || !btnAbaGeral || !btnAbaUnidades) return;
+
+        if (novaAba === 'unidades') {
+            painelGeral.style.display = 'none';
+            painelUnidades.style.display = 'block';
+            btnAbaUnidades.style.background = '#202b3a';
+            btnAbaUnidades.style.color = '#fff';
+            btnAbaUnidades.style.borderColor = '#202b3a';
+            btnAbaGeral.style.background = '#f8fafc';
+            btnAbaGeral.style.color = '#334155';
+            btnAbaGeral.style.borderColor = '#cbd5e1';
+        } else {
+            painelGeral.style.display = 'block';
+            painelUnidades.style.display = 'none';
+            btnAbaGeral.style.background = '#202b3a';
+            btnAbaGeral.style.color = '#fff';
+            btnAbaGeral.style.borderColor = '#202b3a';
+            btnAbaUnidades.style.background = '#f8fafc';
+            btnAbaUnidades.style.color = '#334155';
+            btnAbaUnidades.style.borderColor = '#cbd5e1';
+        }
+    }
+
+    async function abrirRelatorio(filtros = {}) {
+        if (filtros.aba) abaAtivaRelatorio = filtros.aba;
+        modalRelatorio.style.display = 'block';
+        modalRelatorio.innerHTML = `
+            <div style="max-width:1240px;margin:0 auto;background:#fff;border-radius:14px;padding:24px;box-shadow:0 20px 45px rgba(0,0,0,0.3);">
+                <p style="margin:0;font-weight:700;color:#1e293b;">Carregando relatórios e indicadores de consumo por unidade...</p>
             </div>
         `;
 
-        document.body.appendChild(modal);
+        try {
+            const authToken = obterTokenValidoRelatorio();
+            const headers = {
+                'Content-Type': 'application/json',
+                'apikey': SUPABASE_KEY,
+                'Authorization': `Bearer ${authToken}`
+            };
 
-        const filtroComp = modal.querySelector('#filtro-competencia-relatorio');
-        if (filtroComp && filtroComp.dataset.relChange !== '1') {
-            filtroComp.dataset.relChange = '1';
-            filtroComp.addEventListener('change', () => atualizarConteudoRelatorioEstoque());
-        }
+            const [produtos, lotes, entregas, movimentacoes, unidades] = await Promise.all([
+                fetchTodasPaginasSupabase(`${SUPABASE_URL}/rest/v1/produtos?select=*&order=produto.asc`, headers),
+                fetchTodasPaginasSupabase(`${SUPABASE_URL}/rest/v1/lotes_produto?select=*&order=id.desc`, headers).catch(() => []),
+                fetchTodasPaginasSupabase(`${SUPABASE_URL}/rest/v1/entregas_unidade?select=*&order=id.desc`, headers).catch(() => []),
+                fetchTodasPaginasSupabase(`${SUPABASE_URL}/rest/v1/movimentacoes_estoque?select=*&order=created_at.desc`, headers).catch(() => []),
+                fetchTodasPaginasSupabase(`${SUPABASE_URL}/rest/v1/unidades?select=*&order=nome.asc`, headers).catch(() => [])
+            ]);
 
-        const btnFechar = modal.querySelector('#btn-fechar-relatorio-estoque');
-        if (btnFechar && btnFechar.dataset.relClose !== '1') {
-            btnFechar.dataset.relClose = '1';
-            btnFechar.addEventListener('click', fecharModalRelatorioEstoque);
-        }
+            const mapaUnidades = new Map();
+            unidades.forEach((u) => mapaUnidades.set(String(u.id), u.nome || u.unidade || `Unidade #${u.id}`));
 
-        const btnImprimir = modal.querySelector('#btn-imprimir-relatorio');
-        if (btnImprimir && btnImprimir.dataset.relPrint !== '1') {
-            btnImprimir.dataset.relPrint = '1';
-            btnImprimir.addEventListener('click', () => window.print());
-        }
-
-        const corpo = modal.querySelector('#corpo-relatorio-estoque');
-        if (corpo && corpo.dataset.relActions !== '1') {
-            corpo.dataset.relActions = '1';
-            corpo.addEventListener('click', async (e) => {
-                const btnAprovar = e.target.closest('[data-acao-entrega="aprovar"]');
-                const btnRecusar = e.target.closest('[data-acao-entrega="recusar"]');
-                const btn = btnAprovar || btnRecusar;
-                if (!btn) return;
-                const id = btn.dataset.idEntrega;
-                const acao = btn.dataset.acaoEntrega;
-                if (id) await processarAprovacaoSaidaRelatorio(id, acao);
+            const mapaProdutosPorNome = new Map();
+            produtos.forEach((p) => {
+                mapaProdutosPorNome.set(normalizarTextoRelatorio(p.produto), p);
             });
-        }
 
-        return modal;
-    }
+            const mapaLotesAtivos = new Map();
+            lotes.forEach((l) => {
+                const qtdL = Number(l.quantidade_atual ?? 0);
+                if (qtdL <= 0) return;
+                const pid = String(l.produto_id ?? '').trim();
+                if (!pid) return;
+                if (!mapaLotesAtivos.has(pid)) mapaLotesAtivos.set(pid, []);
+                mapaLotesAtivos.get(pid).push(l);
+            });
 
-    async function atualizarConteudoRelatorioEstoque() {
-        const modal = garantirModalRelatorioEstoque();
-        const corpo = modal.querySelector('#corpo-relatorio-estoque');
-        const filtroComp = modal.querySelector('#filtro-competencia-relatorio');
-        if (!corpo) return;
+            const dataIni = filtros.dataInicio ? new Date(`${filtros.dataInicio}T00:00:00`) : null;
+            const dataFim = filtros.dataFim ? new Date(`${filtros.dataFim}T23:59:59`) : null;
+            const termoBusca = normalizarTextoRelatorio(filtros.busca || '');
+            const unidadeFiltroId = String(filtros.unidadeId || '').trim();
 
-        const competencia = (filtroComp && filtroComp.value) || obterCompetenciaAtual();
-        corpo.innerHTML = '<p>Carregando dados da competência...</p>';
+            const hoje = new Date();
+            hoje.setHours(0, 0, 0, 0);
+            const em30Dias = new Date(hoje);
+            em30Dias.setDate(em30Dias.getDate() + 30);
 
-        const entregas = await buscarEntregasPorCompetencia(competencia);
-        const podeAprovar = ehUsuarioAprovadorRelatorio();
+            const produtosEnriquecidos = produtos.map((p) => {
+                const lotesProd = mapaLotesAtivos.get(String(p.id)) || [];
+                let menorValidade = parseDataValidadeRelatorio(p.validade);
+                let validadeStr = p.validade || '';
 
-        if (entregas.length === 0) {
-            corpo.innerHTML = `<p>Nenhuma entrega encontrada para ${escaparHtmlRel(competencia)}.</p>`;
-            return;
-        }
+                lotesProd.forEach((l) => {
+                    const dtLote = parseDataValidadeRelatorio(l.validade);
+                    if (dtLote && (!menorValidade || dtLote < menorValidade)) {
+                        menorValidade = dtLote;
+                        validadeStr = l.validade;
+                    }
+                });
 
-        const linhas = entregas.map((item) => {
-            const status = String(item.status || 'pendente').toLowerCase();
-            const acoesHtml = (status === 'pendente' && podeAprovar)
-                ? `
-                    <button type="button" data-acao-entrega="aprovar" data-id-entrega="${escaparHtmlRel(item.id)}">Aprovar</button>
-                    <button type="button" data-acao-entrega="recusar" data-id-entrega="${escaparHtmlRel(item.id)}">Recusar</button>
-                  `
-                : '-';
+                const resumoLotes = lotesProd.length
+                    ? lotesProd.map((l) => `${l.numero_lote || '#' + l.id} (${l.quantidade_atual})`).join(', ')
+                    : (p.numero_lote || '-');
 
-            return `
-                <tr>
-                    <td>${escaparHtmlRel(item.id)}</td>
-                    <td>${escaparHtmlRel(item.produto_nome || item.material || '-')}</td>
-                    <td>${escaparHtmlRel(item.quantidade ?? 0)}</td>
-                    <td>${escaparHtmlRel(item.unidade_nome || item.unidade_id || '-')}</td>
-                    <td>${escaparHtmlRel(status)}</td>
-                    <td>${acoesHtml}</td>
-                </tr>
+                return {
+                    ...p,
+                    _dataValidade: menorValidade,
+                    _validadeExibicao: validadeStr || '-',
+                    _resumoLotes: resumoLotes
+                };
+            });
+
+            const produtosFiltrados = termoBusca
+                ? produtosEnriquecidos.filter((p) =>
+                    normalizarTextoRelatorio(p.produto).includes(termoBusca) ||
+                    normalizarTextoRelatorio(p.categoria).includes(termoBusca) ||
+                    normalizarTextoRelatorio(p.localizacao).includes(termoBusca) ||
+                    normalizarTextoRelatorio(p._resumoLotes).includes(termoBusca)
+                )
+                : produtosEnriquecidos;
+
+            const produtosVencidos = produtosFiltrados.filter((p) => p._dataValidade && p._dataValidade < hoje);
+            const produtosVencer30 = produtosFiltrados.filter((p) => p._dataValidade && p._dataValidade >= hoje && p._dataValidade <= em30Dias);
+            const produtosZerados = produtosFiltrados.filter((p) => Number(p.quantidade ?? 0) <= 0);
+            const produtosBaixo = produtosFiltrados.filter((p) => Number(p.quantidade ?? 0) > 0 && Number(p.quantidade ?? 0) <= Number(p.estoque_minimo ?? 30));
+
+            const filtrarEntrega = (item) => {
+                if (unidadeFiltroId && String(item.unidade_id ?? '') !== unidadeFiltroId) return false;
+                if (dataIni || dataFim) {
+                    const rawDt = item.criado_em || item.created_at;
+                    if (rawDt) {
+                        const dt = new Date(rawDt);
+                        if (!isNaN(dt.getTime())) {
+                            if (dataIni && dt < dataIni) return false;
+                            if (dataFim && dt > dataFim) return false;
+                        }
+                    } else if (item.competencia) {
+                        const dtComp = new Date(`${item.competencia}-01T00:00:00`);
+                        if (!isNaN(dtComp.getTime())) {
+                            if (dataIni && dtComp < new Date(dataIni.getFullYear(), dataIni.getMonth(), 1)) return false;
+                            if (dataFim && dtComp > new Date(dataFim.getFullYear(), dataFim.getMonth(), 31)) return false;
+                        }
+                    }
+                }
+                if (termoBusca) {
+                    const nomeUnid = normalizarTextoRelatorio(mapaUnidades.get(String(item.unidade_id)) || '');
+                    const mat = normalizarTextoRelatorio(item.material || '');
+                    const resp = normalizarTextoRelatorio(item.responsavel || '');
+                    if (!mat.includes(termoBusca) && !nomeUnid.includes(termoBusca) && !resp.includes(termoBusca)) return false;
+                }
+                return true;
+            };
+
+            const entregasFiltradas = entregas.filter(filtrarEntrega);
+            const pendentes = entregasFiltradas.filter((e) => String(e.status_aprovacao || '').toLowerCase() === 'pendente');
+            const aprovadas = entregasFiltradas.filter((e) => String(e.status_aprovacao || '').toLowerCase() !== 'pendente');
+
+            atualizarSeloSaidasPendentes();
+
+            const movsFiltradas = movimentacoes.filter((item) => {
+                if (dataIni || dataFim) {
+                    const rawDt = item.created_at || item.criado_em;
+                    if (!rawDt) return false;
+                    const dt = new Date(rawDt);
+                    if (isNaN(dt.getTime())) return false;
+                    if (dataIni && dt < dataIni) return false;
+                    if (dataFim && dt > dataFim) return false;
+                }
+                if (termoBusca) {
+                    const det = normalizarTextoRelatorio(item.detalhe || '');
+                    const usr = normalizarTextoRelatorio(item.usuario || item.responsavel || '');
+                    const tip = normalizarTextoRelatorio(item.tipo || '');
+                    if (!det.includes(termoBusca) && !usr.includes(termoBusca) && !tip.includes(termoBusca)) return false;
+                }
+                return true;
+            });
+
+            // --- ANÁLISE DE DEMANDA E CONSUMO POR UNIDADE ---
+            const resumoPorUnidade = new Map();
+            const consumoPorMaterialUnidade = new Map();
+            const consumoPorCompetencia = new Map();
+            const demandaGlobalPorMaterial = new Map();
+
+            unidades.forEach((u) => {
+                const uid = String(u.id);
+                if (unidadeFiltroId && uid !== unidadeFiltroId) return;
+                resumoPorUnidade.set(uid, {
+                    unidadeId: uid,
+                    unidadeNome: mapaUnidades.get(uid) || `Unidade #${uid}`,
+                    totalPedidos: 0,
+                    totalItensEntregues: 0,
+                    totalPendente: 0,
+                    materiaisDistintos: new Set(),
+                    competenciasAtivas: new Set(),
+                    ultimaEntrega: null,
+                    rankingMateriais: new Map()
+                });
+            });
+
+            let totalUnidadesEntreguesGeral = 0;
+
+            aprovadas.forEach((e) => {
+                const uid = String(e.unidade_id ?? 'sem-unidade');
+                const unidNome = mapaUnidades.get(uid) || (uid === 'sem-unidade' ? 'Unidade não informada' : `Unidade #${uid}`);
+                const qtd = Number(e.quantidade_entregue ?? e.quantidade ?? 0) || 0;
+                const materialNome = String(e.material || 'Material não informado').trim();
+                const comp = String(e.competencia || (e.criado_em ? String(e.criado_em).slice(0, 7) : 'Sem data')).trim();
+                const dtEntrega = e.criado_em ? new Date(e.criado_em) : null;
+
+                totalUnidadesEntreguesGeral += qtd;
+
+                if (!resumoPorUnidade.has(uid)) {
+                    resumoPorUnidade.set(uid, {
+                        unidadeId: uid,
+                        unidadeNome: unidNome,
+                        totalPedidos: 0,
+                        totalItensEntregues: 0,
+                        totalPendente: 0,
+                        materiaisDistintos: new Set(),
+                        competenciasAtivas: new Set(),
+                        ultimaEntrega: null,
+                        rankingMateriais: new Map()
+                    });
+                }
+
+                const statU = resumoPorUnidade.get(uid);
+                statU.totalPedidos += 1;
+                statU.totalItensEntregues += qtd;
+                statU.materiaisDistintos.add(materialNome.toLowerCase());
+                if (comp && comp !== 'Sem data') statU.competenciasAtivas.add(comp);
+                if (dtEntrega && !isNaN(dtEntrega.getTime()) && (!statU.ultimaEntrega || dtEntrega > statU.ultimaEntrega)) {
+                    statU.ultimaEntrega = dtEntrega;
+                }
+                statU.rankingMateriais.set(materialNome, (statU.rankingMateriais.get(materialNome) || 0) + qtd);
+
+                const chaveMU = `${uid}||${materialNome.toLowerCase()}`;
+                if (!consumoPorMaterialUnidade.has(chaveMU)) {
+                    const prodRef = mapaProdutosPorNome.get(normalizarTextoRelatorio(materialNome));
+                    consumoPorMaterialUnidade.set(chaveMU, {
+                        unidadeNome: unidNome,
+                        material: materialNome,
+                        unMedida: e.unidade_medida || prodRef?.un_medida || '',
+                        qtdTotal: 0,
+                        ocorrencias: 0,
+                        meses: new Set(),
+                        estoqueAtualCentral: prodRef ? Number(prodRef.quantidade ?? 0) : null
+                    });
+                }
+                const itemMU = consumoPorMaterialUnidade.get(chaveMU);
+                itemMU.qtdTotal += qtd;
+                itemMU.ocorrencias += 1;
+                if (comp && comp !== 'Sem data') itemMU.meses.add(comp);
+
+                consumoPorCompetencia.set(comp, (consumoPorCompetencia.get(comp) || 0) + qtd);
+
+                const chaveMatGlobal = normalizarTextoRelatorio(materialNome);
+                if (!demandaGlobalPorMaterial.has(chaveMatGlobal)) {
+                    const prodRef = mapaProdutosPorNome.get(chaveMatGlobal);
+                    demandaGlobalPorMaterial.set(chaveMatGlobal, {
+                        material: prodRef?.produto || materialNome,
+                        unMedida: prodRef?.un_medida || e.unidade_medida || '',
+                        totalSaida: 0,
+                        unidadesSolicitantes: new Set(),
+                        mesesAtivos: new Set(),
+                        estoqueAtual: prodRef ? Number(prodRef.quantidade ?? 0) : 0,
+                        estoqueMinimo: prodRef ? Number(prodRef.estoque_minimo ?? 30) : 30
+                    });
+                }
+                const dm = demandaGlobalPorMaterial.get(chaveMatGlobal);
+                dm.totalSaida += qtd;
+                dm.unidadesSolicitantes.add(unidNome);
+                if (comp && comp !== 'Sem data') dm.mesesAtivos.add(comp);
+            });
+
+            pendentes.forEach((p) => {
+                const uid = String(p.unidade_id ?? 'sem-unidade');
+                const qtd = Number(p.quantidade_entregue ?? p.quantidade ?? 0) || 0;
+                if (resumoPorUnidade.has(uid)) {
+                    resumoPorUnidade.get(uid).totalPendente += qtd;
+                }
+            });
+
+            const listaRankingUnidades = Array.from(resumoPorUnidade.values())
+                .sort((a, b) => b.totalItensEntregues - a.totalItensEntregues);
+
+            const unidadeTop = listaRankingUnidades.find((u) => u.totalItensEntregues > 0) || null;
+
+            const listaMatrizConsumo = Array.from(consumoPorMaterialUnidade.values())
+                .sort((a, b) => b.qtdTotal - a.qtdTotal);
+
+            const listaDemandaPrevisao = Array.from(demandaGlobalPorMaterial.values())
+                .map((d) => {
+                    const qtdMeses = Math.max(1, d.mesesAtivos.size);
+                    const mediaMensal = d.totalSaida / qtdMeses;
+                    const coberturaMeses = mediaMensal > 0 ? (d.estoqueAtual / mediaMensal) : Infinity;
+                    return {
+                        ...d,
+                        mediaMensal,
+                        coberturaMeses
+                    };
+                })
+                .sort((a, b) => b.totalSaida - a.totalSaida);
+
+            const competenciasOrdenadas = Array.from(consumoPorCompetencia.entries())
+                .filter(([k]) => k !== 'Sem data')
+                .sort((a, b) => a[0].localeCompare(b[0]));
+
+            const maiorConsumoMes = competenciasOrdenadas.reduce((max, [, v]) => Math.max(max, v), 0);
+
+            const opcoesUnidadesHtml = [
+                `<option value="">Todas as Unidades (${unidades.length})</option>`,
+                ...unidades.map((u) => `<option value="${u.id}" ${String(u.id) === unidadeFiltroId ? 'selected' : ''}>${u.nome || u.unidade || 'Unidade #' + u.id}</option>`)
+            ].join('');
+
+            modalRelatorio.innerHTML = `
+                <div style="max-width:1240px;margin:0 auto;background:#fff;border-radius:14px;padding:24px;box-shadow:0 20px 45px rgba(0,0,0,0.3);color:#0f172a;font-family:inherit;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;border-bottom:1px solid #e2e8f0;padding-bottom:14px;">
+                        <div>
+                            <h2 style="margin:0;font-size:1.35rem;">Relatório Gerencial & Inteligência de Estoque</h2>
+                            <small style="color:#64748b;">Base completa: ${produtos.length} produtos • ${unidades.length} unidades • ${entregas.length} entregas • ${movimentacoes.length} registros de auditoria</small>
+                        </div>
+                        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                            <button type="button" id="btn-exportar-csv-relatorio" style="padding:8px 14px;border:1px solid #0f766e;border-radius:8px;background:#f0fdfa;color:#0f766e;font-weight:700;cursor:pointer;">Exportar CSV</button>
+                            <button type="button" id="btn-imprimir-relatorio" style="padding:8px 14px;border:1px solid #cbd5e1;border-radius:8px;background:#f8fafc;font-weight:700;cursor:pointer;">Imprimir</button>
+                            <button type="button" id="btn-fechar-relatorio" style="padding:8px 14px;border:0;border-radius:8px;background:#ef4444;color:#fff;font-weight:700;cursor:pointer;">Fechar</button>
+                        </div>
+                    </div>
+
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:16px;border-bottom:2px solid #e2e8f0;padding-bottom:12px;">
+                        <button type="button" id="tab-rel-geral" style="padding:9px 18px;border:1px solid #202b3a;border-radius:8px;background:#202b3a;color:#fff;font-weight:700;cursor:pointer;font-size:13px;">
+                            Visão Geral & Inventário
+                        </button>
+                        <button type="button" id="tab-rel-unidades" style="padding:9px 18px;border:1px solid #cbd5e1;border-radius:8px;background:#f8fafc;color:#334155;font-weight:700;cursor:pointer;font-size:13px;">
+                            Análise por Unidade, Demanda & Consumo (${listaRankingUnidades.length})
+                        </button>
+                    </div>
+
+                    <div style="display:flex;gap:10px;flex-wrap:wrap;margin:16px 0;padding:12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;align-items:end;">
+                        <div>
+                            <label style="display:block;font-size:12px;font-weight:700;margin-bottom:4px;">Data Início</label>
+                            <input type="date" id="rel-data-ini" value="${filtros.dataInicio || ''}" style="padding:7px;border:1px solid #cbd5e1;border-radius:6px;">
+                        </div>
+                        <div>
+                            <label style="display:block;font-size:12px;font-weight:700;margin-bottom:4px;">Data Fim</label>
+                            <input type="date" id="rel-data-fim" value="${filtros.dataFim || ''}" style="padding:7px;border:1px solid #cbd5e1;border-radius:6px;">
+                        </div>
+                        <div style="min-width:210px;">
+                            <label style="display:block;font-size:12px;font-weight:700;margin-bottom:4px;">Unidade Destino</label>
+                            <select id="rel-unidade-select" style="width:100%;padding:7px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;">
+                                ${opcoesUnidadesHtml}
+                            </select>
+                        </div>
+                        <div style="flex:1;min-width:200px;">
+                            <label style="display:block;font-size:12px;font-weight:700;margin-bottom:4px;">Buscar Material, Lote ou Responsável</label>
+                            <input type="text" id="rel-busca" value="${filtros.busca || ''}" placeholder="Ex: papel, lote 66, CRAS..." style="width:100%;padding:7px;border:1px solid #cbd5e1;border-radius:6px;box-sizing:border-box;">
+                        </div>
+                        <button type="button" id="btn-filtrar-relatorio" style="padding:8px 16px;border:0;border-radius:8px;background:#202b3a;color:#fff;font-weight:700;cursor:pointer;">Aplicar Filtros</button>
+                        <button type="button" id="btn-limpar-filtros-rel" style="padding:8px 12px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;color:#334155;font-weight:600;cursor:pointer;">Limpar</button>
+                    </div>
+
+                    <div id="painel-aba-geral">
+                        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:12px;margin-bottom:20px;">
+                            <div style="padding:14px;border:1px solid #e2e8f0;border-radius:10px;background:#f8fafc;">
+                                <div style="font-size:11px;color:#64748b;font-weight:700;">PRODUTOS CADASTRADOS</div>
+                                <div style="font-size:1.5rem;font-weight:800;">${produtosFiltrados.length}</div>
+                            </div>
+                            <div style="padding:14px;border:1px solid #fecaca;border-radius:10px;background:#fef2f2;">
+                                <div style="font-size:11px;color:#b91c1c;font-weight:700;">VENCIDOS</div>
+                                <div style="font-size:1.5rem;font-weight:800;color:#b91c1c;">${produtosVencidos.length}</div>
+                            </div>
+                            <div style="padding:14px;border:1px solid #fde68a;border-radius:10px;background:#fffbeb;">
+                                <div style="font-size:11px;color:#b45309;font-weight:700;">A VENCER (30 DIAS)</div>
+                                <div style="font-size:1.5rem;font-weight:800;color:#b45309;">${produtosVencer30.length}</div>
+                            </div>
+                            <div style="padding:14px;border:1px solid #fca5a5;border-radius:10px;background:#fff1f2;">
+                                <div style="font-size:11px;color:#be123c;font-weight:700;">ZERADOS (COMPRAR)</div>
+                                <div style="font-size:1.5rem;font-weight:800;color:#be123c;">${produtosZerados.length}</div>
+                            </div>
+                            <div style="padding:14px;border:1px solid #fed7aa;border-radius:10px;background:#fff7ed;">
+                                <div style="font-size:11px;color:#c2410c;font-weight:700;">ESTOQUE BAIXO</div>
+                                <div style="font-size:1.5rem;font-weight:800;color:#c2410c;">${produtosBaixo.length}</div>
+                            </div>
+                            <div style="padding:14px;border:1px solid #bfdbfe;border-radius:10px;background:#eff6ff;">
+                                <div style="font-size:11px;color:#1d4ed8;font-weight:700;">SAÍDAS PENDENTES</div>
+                                <div style="font-size:1.5rem;font-weight:800;color:#1d4ed8;">${pendentes.length}</div>
+                            </div>
+                        </div>
+
+                        ${pendentes.length ? `
+                            <h3 style="margin:18px 0 8px;color:#1d4ed8;">Saídas Pendentes de Confirmação (${pendentes.length})</h3>
+                            <div style="overflow-x:auto;margin-bottom:18px;">
+                                <table style="width:100%;border-collapse:collapse;font-size:13px;">
+                                    <thead>
+                                        <tr style="background:#eff6ff;text-align:left;">
+                                            <th style="padding:8px;border:1px solid #dbeafe;">Data</th>
+                                            <th style="padding:8px;border:1px solid #dbeafe;">Unidade</th>
+                                            <th style="padding:8px;border:1px solid #dbeafe;">Material</th>
+                                            <th style="padding:8px;border:1px solid #dbeafe;">Qtd</th>
+                                            <th style="padding:8px;border:1px solid #dbeafe;">Solicitante</th>
+                                            <th style="padding:8px;border:1px solid #dbeafe;">Ação</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        ${pendentes.map((e) => `
+                                            <tr>
+                                                <td style="padding:8px;border:1px solid #e2e8f0;">${e.criado_em ? new Date(e.criado_em).toLocaleString('pt-BR') : '-'}</td>
+                                                <td style="padding:8px;border:1px solid #e2e8f0;">${mapaUnidades.get(String(e.unidade_id)) || e.unidade_id || '-'}</td>
+                                                <td style="padding:8px;border:1px solid #e2e8f0;">${e.material || '-'}</td>
+                                                <td style="padding:8px;border:1px solid #e2e8f0;font-weight:700;">${e.quantidade_entregue || 0}</td>
+                                                <td style="padding:8px;border:1px solid #e2e8f0;">${e.responsavel || '-'}</td>
+                                                <td style="padding:8px;border:1px solid #e2e8f0;">
+                                                    <button type="button" class="btn-confirmar-saida-pendente" data-id="${e.id}" style="padding:5px 10px;border:0;border-radius:6px;background:#16a34a;color:#fff;font-weight:700;cursor:pointer;">Confirmar</button>
+                                                </td>
+                                            </tr>
+                                        `).join('')}
+                                    </tbody>
+                                </table>
+                            </div>
+                        ` : ''}
+
+                        ${(produtosVencidos.length || produtosVencer30.length) ? `
+                            <h3 style="margin:18px 0 8px;color:#b91c1c;">Alertas de Validade (${produtosVencidos.length} vencidos / ${produtosVencer30.length} próximos do vencimento)</h3>
+                            <div style="overflow-x:auto;max-height:220px;margin-bottom:18px;border:1px solid #fecaca;">
+                                <table style="width:100%;border-collapse:collapse;font-size:13px;">
+                                    <thead style="position:sticky;top:0;background:#fef2f2;">
+                                        <tr style="text-align:left;">
+                                            <th style="padding:8px;border-bottom:1px solid #fecaca;">Situação</th>
+                                            <th style="padding:8px;border-bottom:1px solid #fecaca;">Produto</th>
+                                            <th style="padding:8px;border-bottom:1px solid #fecaca;">Lotes</th>
+                                            <th style="padding:8px;border-bottom:1px solid #fecaca;">Validade</th>
+                                            <th style="padding:8px;border-bottom:1px solid #fecaca;">Saldo</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        ${[...produtosVencidos.map((p) => ({ ...p, _sit: 'VENCIDO', _cor: '#b91c1c' })), ...produtosVencer30.map((p) => ({ ...p, _sit: 'A VENCER (30d)', _cor: '#b45309' }))].map((p) => `
+                                            <tr>
+                                                <td style="padding:8px;border-bottom:1px solid #fee2e2;font-weight:700;color:${p._cor};">${p._sit}</td>
+                                                <td style="padding:8px;border-bottom:1px solid #fee2e2;">${p.produto || '-'}</td>
+                                                <td style="padding:8px;border-bottom:1px solid #fee2e2;">${p._resumoLotes}</td>
+                                                <td style="padding:8px;border-bottom:1px solid #fee2e2;font-weight:700;">${p._validadeExibicao}</td>
+                                                <td style="padding:8px;border-bottom:1px solid #fee2e2;">${p.quantidade ?? 0} ${p.un_medida || ''}</td>
+                                            </tr>
+                                        `).join('')}
+                                    </tbody>
+                                </table>
+                            </div>
+                        ` : ''}
+
+                        <h3 style="margin:18px 0 8px;">Posição Atual de Estoque e Lotes (${produtosFiltrados.length})</h3>
+                        <div style="overflow-x:auto;max-height:300px;margin-bottom:18px;border:1px solid #e2e8f0;">
+                            <table style="width:100%;border-collapse:collapse;font-size:13px;">
+                                <thead style="position:sticky;top:0;background:#f1f5f9;">
+                                    <tr style="text-align:left;">
+                                        <th style="padding:8px;border-bottom:1px solid #cbd5e1;">Produto</th>
+                                        <th style="padding:8px;border-bottom:1px solid #cbd5e1;">Categoria</th>
+                                        <th style="padding:8px;border-bottom:1px solid #cbd5e1;">Localização</th>
+                                        <th style="padding:8px;border-bottom:1px solid #cbd5e1;">Lotes Ativos</th>
+                                        <th style="padding:8px;border-bottom:1px solid #cbd5e1;">Validade</th>
+                                        <th style="padding:8px;border-bottom:1px solid #cbd5e1;">Qtd. Atual</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    ${produtosFiltrados.map((p) => `
+                                        <tr>
+                                            <td style="padding:8px;border-bottom:1px solid #e2e8f0;font-weight:600;">${p.produto || '-'}</td>
+                                            <td style="padding:8px;border-bottom:1px solid #e2e8f0;">${p.categoria || '-'}</td>
+                                            <td style="padding:8px;border-bottom:1px solid #e2e8f0;">${p.localizacao || '-'}</td>
+                                            <td style="padding:8px;border-bottom:1px solid #e2e8f0;">${p._resumoLotes}</td>
+                                            <td style="padding:8px;border-bottom:1px solid #e2e8f0;">${p._validadeExibicao}</td>
+                                            <td style="padding:8px;border-bottom:1px solid #e2e8f0;font-weight:700;">${p.quantidade ?? 0} ${p.un_medida || ''}</td>
+                                        </tr>
+                                    `).join('')}
+                                </tbody>
+                            </table>
+                        </div>
+
+                        <h3 style="margin:18px 0 8px;">Auditoria de Movimentações no Período (${movsFiltradas.length})</h3>
+                        <div style="overflow-x:auto;max-height:250px;border:1px solid #e2e8f0;">
+                            <table style="width:100%;border-collapse:collapse;font-size:13px;">
+                                <thead style="position:sticky;top:0;background:#f1f5f9;">
+                                    <tr style="text-align:left;">
+                                        <th style="padding:8px;border-bottom:1px solid #cbd5e1;">Data/Hora</th>
+                                        <th style="padding:8px;border-bottom:1px solid #cbd5e1;">Tipo</th>
+                                        <th style="padding:8px;border-bottom:1px solid #cbd5e1;">Usuário</th>
+                                        <th style="padding:8px;border-bottom:1px solid #cbd5e1;">Detalhe</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    ${movsFiltradas.length ? movsFiltradas.map((m) => `
+                                        <tr>
+                                            <td style="padding:8px;border-bottom:1px solid #e2e8f0;white-space:nowrap;">${m.created_at ? new Date(m.created_at).toLocaleString('pt-BR') : '-'}</td>
+                                            <td style="padding:8px;border-bottom:1px solid #e2e8f0;">${m.tipo || '-'}</td>
+                                            <td style="padding:8px;border-bottom:1px solid #e2e8f0;">${m.usuario || m.responsavel || '-'}</td>
+                                            <td style="padding:8px;border-bottom:1px solid #e2e8f0;">${m.detalhe || '-'}</td>
+                                        </tr>
+                                    `).join('') : '<tr><td colspan="4" style="padding:12px;text-align:center;">Nenhuma movimentação encontrada.</td></tr>'}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <div id="painel-aba-unidades" style="display:none;">
+                        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:20px;">
+                            <div style="padding:14px;border:1px solid #cbd5e1;border-radius:10px;background:#f8fafc;">
+                                <div style="font-size:11px;color:#64748b;font-weight:700;">UNIDADES ATENDIDAS</div>
+                                <div style="font-size:1.5rem;font-weight:800;">${listaRankingUnidades.filter((u) => u.totalItensEntregues > 0).length} <small style="font-size:12px;color:#64748b;font-weight:500;">de ${listaRankingUnidades.length}</small></div>
+                            </div>
+                            <div style="padding:14px;border:1px solid #bbf7d0;border-radius:10px;background:#f0fdf4;">
+                                <div style="font-size:11px;color:#15803d;font-weight:700;">TOTAL DE ITENS DISTRIBUÍDOS</div>
+                                <div style="font-size:1.5rem;font-weight:800;color:#15803d;">${totalUnidadesEntreguesGeral}</div>
+                            </div>
+                            <div style="padding:14px;border:1px solid #ddd6fe;border-radius:10px;background:#f5f3ff;">
+                                <div style="font-size:11px;color:#5b21b6;font-weight:700;">UNIDADE COM MAIOR DEMANDA</div>
+                                <div style="font-size:1.05rem;font-weight:800;color:#5b21b6;margin-top:4px;">${unidadeTop ? `${unidadeTop.unidadeNome} (${unidadeTop.totalItensEntregues})` : 'Sem entregas no período'}</div>
+                            </div>
+                            <div style="padding:14px;border:1px solid #bae6fd;border-radius:10px;background:#f0f9ff;">
+                                <div style="font-size:11px;color:#0369a1;font-weight:700;">MÉDIA POR ENTREGA</div>
+                                <div style="font-size:1.5rem;font-weight:800;color:#0369a1;">${aprovadas.length ? (totalUnidadesEntreguesGeral / aprovadas.length).toFixed(1) : '0.0'}</div>
+                            </div>
+                        </div>
+
+                        ${competenciasOrdenadas.length ? `
+                            <h3 style="margin:18px 0 8px;">Evolução Mensal de Consumo (Competência)</h3>
+                            <div style="padding:14px;border:1px solid #e2e8f0;border-radius:10px;background:#f8fafc;margin-bottom:20px;display:grid;gap:8px;">
+                                ${competenciasOrdenadas.map(([comp, totalComp]) => {
+                                    const pct = maiorConsumoMes > 0 ? Math.max(4, Math.round((totalComp / maiorConsumoMes) * 100)) : 0;
+                                    return `
+                                        <div style="display:grid;grid-template-columns:90px 1fr 70px;align-items:center;gap:10px;font-size:13px;">
+                                            <strong>${comp}</strong>
+                                            <div style="background:#e2e8f0;border-radius:6px;height:14px;overflow:hidden;">
+                                                <div style="background:#202b3a;height:100%;width:${pct}%;"></div>
+                                            </div>
+                                            <span style="text-align:right;font-weight:700;">${totalComp} un.</span>
+                                        </div>
+                                    `;
+                                }).join('')}
+                            </div>
+                        ` : ''}
+
+                        <h3 style="margin:18px 0 8px;">Ranking de Consumo e Demanda por Unidade (${listaRankingUnidades.length})</h3>
+                        <div style="overflow-x:auto;max-height:320px;margin-bottom:20px;border:1px solid #e2e8f0;">
+                            <table style="width:100%;border-collapse:collapse;font-size:13px;">
+                                <thead style="position:sticky;top:0;background:#f1f5f9;">
+                                    <tr style="text-align:left;">
+                                        <th style="padding:8px;border-bottom:1px solid #cbd5e1;">Pos.</th>
+                                        <th style="padding:8px;border-bottom:1px solid #cbd5e1;">Unidade</th>
+                                        <th style="padding:8px;border-bottom:1px solid #cbd5e1;">Pedidos</th>
+                                        <th style="padding:8px;border-bottom:1px solid #cbd5e1;">Itens Consumidos</th>
+                                        <th style="padding:8px;border-bottom:1px solid #cbd5e1;">% Participação</th>
+                                        <th style="padding:8px;border-bottom:1px solid #cbd5e1;">Média Mensal</th>
+                                        <th style="padding:8px;border-bottom:1px solid #cbd5e1;">Item Mais Solicitado</th>
+                                        <th style="padding:8px;border-bottom:1px solid #cbd5e1;">Último Atendimento</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    ${listaRankingUnidades.map((u, idx) => {
+                                        const pctPart = totalUnidadesEntreguesGeral > 0 ? ((u.totalItensEntregues / totalUnidadesEntreguesGeral) * 100).toFixed(1) : '0.0';
+                                        const mesesU = Math.max(1, u.competenciasAtivas.size);
+                                        const mediaMensalU = (u.totalItensEntregues / mesesU).toFixed(1);
+                                        const topItemU = Array.from(u.rankingMateriais.entries()).sort((a, b) => b[1] - a[1])[0];
+                                        return `
+                                            <tr>
+                                                <td style="padding:8px;border-bottom:1px solid #e2e8f0;font-weight:700;">#${idx + 1}</td>
+                                                <td style="padding:8px;border-bottom:1px solid #e2e8f0;font-weight:700;">${u.unidadeNome}</td>
+                                                <td style="padding:8px;border-bottom:1px solid #e2e8f0;">${u.totalPedidos}</td>
+                                                <td style="padding:8px;border-bottom:1px solid #e2e8f0;font-weight:800;color:#0f766e;">${u.totalItensEntregues}</td>
+                                                <td style="padding:8px;border-bottom:1px solid #e2e8f0;">${pctPart}%</td>
+                                                <td style="padding:8px;border-bottom:1px solid #e2e8f0;">${mediaMensalU} / mês</td>
+                                                <td style="padding:8px;border-bottom:1px solid #e2e8f0;">${topItemU ? `${topItemU[0]} (${topItemU[1]})` : '-'}</td>
+                                                <td style="padding:8px;border-bottom:1px solid #e2e8f0;">${u.ultimaEntrega ? u.ultimaEntrega.toLocaleDateString('pt-BR') : '-'}</td>
+                                            </tr>
+                                        `;
+                                    }).join('')}
+                                </tbody>
+                            </table>
+                        </div>
+
+                        <h3 style="margin:18px 0 8px;">Análise de Demanda & Cobertura de Estoque (Previsão de Compra)</h3>
+                        <div style="overflow-x:auto;max-height:300px;margin-bottom:20px;border:1px solid #e2e8f0;">
+                            <table style="width:100%;border-collapse:collapse;font-size:13px;">
+                                <thead style="position:sticky;top:0;background:#f1f5f9;">
+                                    <tr style="text-align:left;">
+                                        <th style="padding:8px;border-bottom:1px solid #cbd5e1;">Material</th>
+                                        <th style="padding:8px;border-bottom:1px solid #cbd5e1;">Total Saídas</th>
+                                        <th style="padding:8px;border-bottom:1px solid #cbd5e1;">Unidades Solicitantes</th>
+                                        <th style="padding:8px;border-bottom:1px solid #cbd5e1;">Demanda Média/Mês</th>
+                                        <th style="padding:8px;border-bottom:1px solid #cbd5e1;">Saldo Central</th>
+                                        <th style="padding:8px;border-bottom:1px solid #cbd5e1;">Cobertura Estimada</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    ${listaDemandaPrevisao.length ? listaDemandaPrevisao.map((d) => {
+                                        let textoCobertura = 'Sem consumo';
+                                        let corCobertura = '#64748b';
+                                        if (d.mediaMensal > 0) {
+                                            if (d.estoqueAtual <= 0) {
+                                                textoCobertura = 'ZERADO (Reposição imediata)';
+                                                corCobertura = '#b91c1c';
+                                            } else if (d.coberturaMeses < 1) {
+                                                textoCobertura = `${Math.max(1, Math.round(d.coberturaMeses * 30))} dias (Crítico)`;
+                                                corCobertura = '#b91c1c';
+                                            } else if (d.coberturaMeses < 2) {
+                                                textoCobertura = `${d.coberturaMeses.toFixed(1)} meses (Atenção)`;
+                                                corCobertura = '#b45309';
+                                            } else {
+                                                textoCobertura = `${d.coberturaMeses.toFixed(1)} meses (Confortável)`;
+                                                corCobertura = '#15803d';
+                                            }
+                                        }
+                                        return `
+                                            <tr>
+                                                <td style="padding:8px;border-bottom:1px solid #e2e8f0;font-weight:600;">${d.material}</td>
+                                                <td style="padding:8px;border-bottom:1px solid #e2e8f0;font-weight:700;">${d.totalSaida} ${d.unMedida}</td>
+                                                <td style="padding:8px;border-bottom:1px solid #e2e8f0;">${d.unidadesSolicitantes.size} unidade(s)</td>
+                                                <td style="padding:8px;border-bottom:1px solid #e2e8f0;">${d.mediaMensal.toFixed(1)} / mês</td>
+                                                <td style="padding:8px;border-bottom:1px solid #e2e8f0;font-weight:700;">${d.estoqueAtual}</td>
+                                                <td style="padding:8px;border-bottom:1px solid #e2e8f0;font-weight:700;color:${corCobertura};">${textoCobertura}</td>
+                                            </tr>
+                                        `;
+                                    }).join('') : '<tr><td colspan="6" style="padding:12px;text-align:center;">Sem dados de consumo no período selecionado.</td></tr>'}
+                                </tbody>
+                            </table>
+                        </div>
+
+                        <h3 style="margin:18px 0 8px;">Detalhamento de Consumo: Unidade × Material (${listaMatrizConsumo.length})</h3>
+                        <div style="overflow-x:auto;max-height:320px;border:1px solid #e2e8f0;">
+                            <table style="width:100%;border-collapse:collapse;font-size:13px;">
+                                <thead style="position:sticky;top:0;background:#f1f5f9;">
+                                    <tr style="text-align:left;">
+                                        <th style="padding:8px;border-bottom:1px solid #cbd5e1;">Unidade</th>
+                                        <th style="padding:8px;border-bottom:1px solid #cbd5e1;">Material</th>
+                                        <th style="padding:8px;border-bottom:1px solid #cbd5e1;">Qtd. Total Recebida</th>
+                                        <th style="padding:8px;border-bottom:1px solid #cbd5e1;">Nº de Pedidos</th>
+                                        <th style="padding:8px;border-bottom:1px solid #cbd5e1;">Média por Pedido</th>
+                                        <th style="padding:8px;border-bottom:1px solid #cbd5e1;">Média Mensal</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    ${listaMatrizConsumo.length ? listaMatrizConsumo.map((m) => `
+                                        <tr>
+                                            <td style="padding:8px;border-bottom:1px solid #e2e8f0;font-weight:600;">${m.unidadeNome}</td>
+                                            <td style="padding:8px;border-bottom:1px solid #e2e8f0;">${m.material}</td>
+                                            <td style="padding:8px;border-bottom:1px solid #e2e8f0;font-weight:700;">${m.qtdTotal} ${m.unMedida}</td>
+                                            <td style="padding:8px;border-bottom:1px solid #e2e8f0;">${m.ocorrencias}</td>
+                                            <td style="padding:8px;border-bottom:1px solid #e2e8f0;">${(m.qtdTotal / Math.max(1, m.ocorrencias)).toFixed(1)}</td>
+                                            <td style="padding:8px;border-bottom:1px solid #e2e8f0;">${(m.qtdTotal / Math.max(1, m.meses.size)).toFixed(1)} / mês</td>
+                                        </tr>
+                                    `).join('') : '<tr><td colspan="6" style="padding:12px;text-align:center;">Nenhum consumo encontrado para os filtros aplicados.</td></tr>'}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
             `;
-        }).join('');
 
-        corpo.innerHTML = `
-            <table style="width:100%;border-collapse:collapse;">
-                <thead>
-                    <tr>
-                        <th style="text-align:left;border-bottom:1px solid #ddd;padding:6px;">ID</th>
-                        <th style="text-align:left;border-bottom:1px solid #ddd;padding:6px;">Material</th>
-                        <th style="text-align:left;border-bottom:1px solid #ddd;padding:6px;">Qtd</th>
-                        <th style="text-align:left;border-bottom:1px solid #ddd;padding:6px;">Unidade</th>
-                        <th style="text-align:left;border-bottom:1px solid #ddd;padding:6px;">Status</th>
-                        <th style="text-align:left;border-bottom:1px solid #ddd;padding:6px;">Ações</th>
-                    </tr>
-                </thead>
-                <tbody>${linhas}</tbody>
-            </table>
-        `;
+            const obterFiltrosTela = () => ({
+                dataInicio: document.getElementById('rel-data-ini')?.value || '',
+                dataFim: document.getElementById('rel-data-fim')?.value || '',
+                unidadeId: document.getElementById('rel-unidade-select')?.value || '',
+                busca: document.getElementById('rel-busca')?.value || '',
+                aba: abaAtivaRelatorio
+            });
+
+            document.getElementById('tab-rel-geral')?.addEventListener('click', () => aplicarTrocaAba('geral'));
+            document.getElementById('tab-rel-unidades')?.addEventListener('click', () => aplicarTrocaAba('unidades'));
+
+            document.getElementById('btn-fechar-relatorio')?.addEventListener('click', () => {
+                modalRelatorio.style.display = 'none';
+            });
+            document.getElementById('btn-imprimir-relatorio')?.addEventListener('click', () => window.print());
+
+            document.getElementById('btn-filtrar-relatorio')?.addEventListener('click', () => {
+                abrirRelatorio(obterFiltrosTela());
+            });
+            document.getElementById('btn-limpar-filtros-rel')?.addEventListener('click', () => {
+                abrirRelatorio({ aba: abaAtivaRelatorio });
+            });
+
+            document.getElementById('btn-exportar-csv-relatorio')?.addEventListener('click', () => {
+                let csvLinhas = [];
+                let nomeArquivo = 'relatorio-estoque.csv';
+
+                if (abaAtivaRelatorio === 'unidades') {
+                    nomeArquivo = 'analise-consumo-unidades.csv';
+                    csvLinhas.push(['Unidade', 'Material', 'Qtd Total Recebida', 'Unidade Medida', 'Numero Pedidos', 'Media por Pedido', 'Media Mensal'].join(';'));
+                    listaMatrizConsumo.forEach((m) => {
+                        csvLinhas.push([
+                            `"${String(m.unidadeNome).replace(/"/g, '""')}"`,
+                            `"${String(m.material).replace(/"/g, '""')}"`,
+                            m.qtdTotal,
+                            `"${m.unMedida}"`,
+                            m.ocorrencias,
+                            (m.qtdTotal / Math.max(1, m.ocorrencias)).toFixed(2).replace('.', ','),
+                            (m.qtdTotal / Math.max(1, m.meses.size)).toFixed(2).replace('.', ',')
+                        ].join(';'));
+                    });
+                } else {
+                    nomeArquivo = 'inventario-geral-estoque.csv';
+                    csvLinhas.push(['Produto', 'Categoria', 'Localizacao', 'Lotes Ativos', 'Validade', 'Qtd Atual', 'Unidade Medida'].join(';'));
+                    produtosFiltrados.forEach((p) => {
+                        csvLinhas.push([
+                            `"${String(p.produto || '').replace(/"/g, '""')}"`,
+                            `"${String(p.categoria || '').replace(/"/g, '""')}"`,
+                            `"${String(p.localizacao || '').replace(/"/g, '""')}"`,
+                            `"${String(p._resumoLotes || '').replace(/"/g, '""')}"`,
+                            `"${String(p._validadeExibicao || '').replace(/"/g, '""')}"`,
+                            p.quantidade ?? 0,
+                            `"${String(p.un_medida || '').replace(/"/g, '""')}"`
+                        ].join(';'));
+                    });
+                }
+
+                const blob = new Blob(['\uFEFF' + csvLinhas.join('\n')], { type: 'text/csv;charset=utf-8;' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = nomeArquivo;
+                a.click();
+                URL.revokeObjectURL(url);
+            });
+
+            aplicarTrocaAba(abaAtivaRelatorio);
+            ativarBotoesConfirmarSaidaPendente(modalRelatorio, obterFiltrosTela());
+        } catch (err) {
+            console.error('Erro ao abrir relatório:', err);
+            modalRelatorio.innerHTML = `
+                <div style="max-width:600px;margin:40px auto;background:#fff;border-radius:12px;padding:24px;">
+                    <h3 style="margin-top:0;color:#b91c1c;">Erro ao carregar relatório</h3>
+                    <p>${err.message || 'Falha ao consultar dados no Supabase.'}</p>
+                    <button type="button" onclick="document.getElementById('modal-relatorio-estoque').style.display='none'" style="padding:8px 14px;border:0;border-radius:8px;background:#202b3a;color:#fff;cursor:pointer;">Fechar</button>
+                </div>
+            `;
+        }
     }
 
-    async function abrirModalRelatorioEstoque() {
-        const modal = garantirModalRelatorioEstoque();
-        modal.style.display = 'flex';
-        await atualizarConteudoRelatorioEstoque();
-    }
+    document.addEventListener('click', (e) => {
+        const alvo = e.target.closest('button, a');
+        if (!alvo) return;
+        const id = alvo.id || '';
+        const texto = normalizarTextoRelatorio(alvo.textContent || '');
+        if (id === 'btn-relatorios' || id === 'btn-relatorio' || id === 'mostrarRelatorio' || texto.includes('mostrar relatorio')) {
+            e.preventDefault();
+            abrirRelatorio();
+        }
+    });
 
-    function fecharModalRelatorioEstoque() {
-        const modal = document.getElementById('modal-relatorio-estoque');
-        if (modal) modal.style.display = 'none';
-    }
+    atualizarSeloSaidasPendentes();
+    setInterval(atualizarSeloSaidasPendentes, 60000);
 
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', atualizarBadgeSaidasPendentes);
-    } else {
-        atualizarBadgeSaidasPendentes();
-    }
+    window.abrirRelatorioEstoque = abrirRelatorio;
+}
 
-    window.abrirModalRelatorioEstoque = abrirModalRelatorioEstoque;
-    window.fecharModalRelatorioEstoque = fecharModalRelatorioEstoque;
-    window.atualizarBadgeSaidasPendentes = atualizarBadgeSaidasPendentes;
-    window.processarAprovacaoSaidaRelatorio = processarAprovacaoSaidaRelatorio;
-})();
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', iniciarRelatoriosEstoque);
+} else {
+    iniciarRelatoriosEstoque();
+}

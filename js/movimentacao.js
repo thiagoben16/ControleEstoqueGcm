@@ -6,6 +6,16 @@ function iniciarMovimentacaoEstoque() {
 
     let tipoMovimentacao = null;
 
+    function pegarHeadersMovimentacao() {
+        const authToken = localStorage.getItem('tokenEstoque') || token || SUPABASE_KEY;
+        return {
+            'Content-Type': 'application/json',
+            'apikey': SUPABASE_KEY,
+            'Authorization': `Bearer ${authToken}`,
+            'Prefer': 'return=representation'
+        };
+    }
+
     function garantirCampoUnidadeNoFormulario() {
         if (document.getElementById('unidadeSelect')) return;
 
@@ -26,25 +36,20 @@ function iniciarMovimentacaoEstoque() {
         const select = document.getElementById('unidadeSelect');
         if (!select) return;
 
-        try {
-            const resposta = await fetch(`${SUPABASE_URL}/rest/v1/unidades?ativa=eq.true&select=id,nome&order=nome.asc`, {
-                headers: obterHeadersSupabase()
-            });
+        const resposta = await fetch(`${SUPABASE_URL}/rest/v1/unidades?ativa=eq.true&select=id,nome&order=nome.asc`, {
+            headers: pegarHeadersMovimentacao()
+        });
 
-            if (!resposta.ok) {
-                select.innerHTML = '<option value="">Erro ao carregar unidades</option>';
-                return;
-            }
-
-            const unidades = await resposta.json();
-            select.innerHTML = '<option value="">Escolha a unidade...</option>' + unidades.map((u) => `<option value="${u.id}">${u.nome}</option>`).join('');
-        } catch (e) {
-            console.error('Erro ao carregar unidades:', e);
+        if (!resposta.ok) {
             select.innerHTML = '<option value="">Erro ao carregar unidades</option>';
+            return;
         }
+
+        const unidades = await resposta.json();
+        select.innerHTML = '<option value="">Escolha a unidade...</option>' + unidades.map((u) => `<option value="${u.id}">${u.nome}</option>`).join('');
     }
 
-    async function alternarCamposParaMovimentacao(modoMovimentacao) {
+    function alternarCamposParaMovimentacao(modoMovimentacao) {
         garantirCampoUnidadeNoFormulario();
 
         const camposForm = formularioCadastro.querySelectorAll('.linha-dupla, .linha-dupla-selecao');
@@ -68,7 +73,7 @@ function iniciarMovimentacaoEstoque() {
         if (modoMovimentacao && tipoMovimentacao === 'saida') {
             const select = document.getElementById('unidadeSelect');
             if (select && select.options.length <= 1) {
-                await carregarUnidadesNaSaida();
+                carregarUnidadesNaSaida();
             }
         }
     }
@@ -88,7 +93,7 @@ function iniciarMovimentacaoEstoque() {
         try {
             const resposta = await fetch(`${SUPABASE_URL}/rest/v1/produtos?select=id,produto,quantidade&order=produto.asc`, {
                 method: 'GET',
-                headers: obterHeadersSupabase()
+                headers: pegarHeadersMovimentacao()
             });
             if (!resposta.ok) return;
 
@@ -110,19 +115,14 @@ function iniciarMovimentacaoEstoque() {
 
     async function abrirModoMovimentacao(tipo) {
         tipoMovimentacao = tipo;
-        window.modoMovimentacaoAtivo = true;
         formularioCadastro.dataset.modo = tipo;
-
-        const acoes = (typeof acoesEditarExcluir !== 'undefined' && acoesEditarExcluir)
-            ? acoesEditarExcluir
-            : window.acoesEditarExcluir;
-        if (acoes && typeof acoes.resetarModoEdicao === 'function') {
-            acoes.resetarModoEdicao();
+        if (acoesEditarExcluir) {
+            acoesEditarExcluir.resetarModoEdicao();
         }
 
-        await alternarCamposParaMovimentacao(true);
+        alternarCamposParaMovimentacao(true);
 
-        const titulo = secaoCadastro.querySelector('#titulo-form, h3, h2');
+        const titulo = secaoCadastro.querySelector('h3');
         const btnSubmit = document.getElementById('cadastrarForm');
 
         if (titulo) {
@@ -167,14 +167,11 @@ function iniciarMovimentacaoEstoque() {
         await carregarSugestoesProdutos();
     }
 
-    async function restaurarModoCadastroPadrao() {
+    function restaurarModoCadastroPadrao() {
         tipoMovimentacao = null;
-        window.modoMovimentacaoAtivo = false;
         delete formularioCadastro.dataset.modo;
-
-        await alternarCamposParaMovimentacao(false);
-
-        const titulo = secaoCadastro.querySelector('#titulo-form, h3, h2');
+        alternarCamposParaMovimentacao(false);
+        const titulo = secaoCadastro.querySelector('h3');
         let btnSubmit = document.getElementById('cadastrarForm');
         if (titulo) titulo.textContent = 'Cadastro de produtos';
         if (!btnSubmit && formularioCadastro) {
@@ -211,23 +208,11 @@ function iniciarMovimentacaoEstoque() {
     }
 
     if (btnCadastrar) {
-        btnCadastrar.addEventListener('click', async () => {
-            const acoes = (typeof acoesEditarExcluir !== 'undefined' && acoesEditarExcluir)
-                ? acoesEditarExcluir
-                : window.acoesEditarExcluir;
-            if (acoes && typeof acoes.resetarModoEdicao === 'function') {
-                acoes.resetarModoEdicao();
+        btnCadastrar.addEventListener('click', () => {
+            if (acoesEditarExcluir) {
+                acoesEditarExcluir.resetarModoEdicao();
             }
-            await restaurarModoCadastroPadrao();
+            restaurarModoCadastroPadrao();
         }, true);
-    }
-
-    if (btnFecharForm && btnFecharForm.dataset.limpaMovAnexado !== '1') {
-        btnFecharForm.dataset.limpaMovAnexado = '1';
-        btnFecharForm.addEventListener('click', () => {
-            tipoMovimentacao = null;
-            window.modoMovimentacaoAtivo = false;
-            delete formularioCadastro.dataset.modo;
-        });
     }
 }
