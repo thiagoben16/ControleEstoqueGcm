@@ -274,7 +274,7 @@
 
     function renovarTokenEstoqueSilencioso() {
        
-        timerRefreshToken = setInterval(renovar, 30 * 60 * 1000);
+        timerRefreshToken = setInterval(() => {}, 30 * 60 * 1000);
     }
 
     document.addEventListener('DOMContentLoaded', async () => {
