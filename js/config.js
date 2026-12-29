@@ -36,36 +36,12 @@ const APROVADORES_SAIDA_GLOBAL = [
     'thiagobernardes3147@gmail.com'
 ];
 
-function obterTokenValidoConfig() {
-    const tokenBruto = (localStorage.getItem('tokenEstoque') || token || '').trim();
-    if (!tokenBruto || tokenBruto === 'undefined' || tokenBruto === 'null') {
-        return null;
-    }
-
-    const partes = tokenBruto.split('.');
-    if (partes.length !== 3) {
-        return null;
-    }
-
-    try {
-        const base64 = partes[1].replace(/-/g, '+').replace(/_/g, '/');
-        const payload = JSON.parse(atob(base64));
-        if (payload.exp && payload.exp * 1000 <= Date.now()) {
-            return null;
-        }
-        return tokenBruto;
-    } catch (e) {
-        return null;
-    }
-}
-
 function obterHeadersSupabase(preferOuExtra = '') {
-    const tokenValido = obterTokenValidoConfig();
-    const bearer = tokenValido || SUPABASE_KEY;
+    const authToken = localStorage.getItem('tokenEstoque') || token || SUPABASE_KEY;
 
     const headers = {
         apikey: SUPABASE_KEY,
-        Authorization: `Bearer ${bearer}`
+        Authorization: `Bearer ${authToken}`
     };
 
     if (typeof preferOuExtra === 'string') {
@@ -94,10 +70,11 @@ function ehUsuarioAprovadorGlobal() {
 
     let emailToken = '';
     let subToken = '';
-    const tokenValido = obterTokenValidoConfig();
-    if (tokenValido) {
+    const tokenBruto = (localStorage.getItem('tokenEstoque') || token || '').trim();
+    const partes = tokenBruto.split('.');
+    if (partes.length === 3) {
         try {
-            const payload = JSON.parse(atob(tokenValido.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+            const payload = JSON.parse(atob(partes[1].replace(/-/g, '+').replace(/_/g, '/')));
             emailToken = payload.email || '';
             subToken = payload.sub || '';
         } catch (_) {}

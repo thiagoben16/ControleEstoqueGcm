@@ -273,16 +273,7 @@
     }
 
     function renovarTokenEstoqueSilencioso() {
-        const renovar = async () => {
-            if (typeof obterTokenValidoConfig === 'function') {
-                const valido = obterTokenValidoConfig();
-                if (!valido) {
-                    console.warn('Token de estoque expirado ou ausente.');
-                }
-            }
-        };
-
-        renovar();
+       
         timerRefreshToken = setInterval(renovar, 30 * 60 * 1000);
     }
 

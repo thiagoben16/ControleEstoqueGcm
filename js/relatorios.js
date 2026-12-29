@@ -12,50 +12,18 @@
             'thiagobernardes3147@gmail.com'
         ];
 
-    function obterTokenValidoRel() {
-        if (typeof obterTokenValidoConfig === 'function') {
-            const tk = obterTokenValidoConfig();
-            if (tk) return tk;
-        }
-
-        const tokenBruto = (
-            localStorage.getItem('tokenEstoque')
-            || (typeof token !== 'undefined' && token ? token : '')
-        ).trim();
-
-        if (!tokenBruto || tokenBruto === 'undefined' || tokenBruto === 'null') return null;
-        const partes = tokenBruto.split('.');
-        if (partes.length !== 3) return null;
-
-        try {
-            const base64 = partes[1].replace(/-/g, '+').replace(/_/g, '/');
-            const payload = JSON.parse(atob(base64));
-            if (payload.exp && payload.exp * 1000 <= Date.now()) return null;
-            return tokenBruto;
-        } catch (_) {
-            return null;
-        }
-    }
-
     function obterHeadersRel(extra = {}) {
-        if (typeof obterHeadersSupabase === 'function') {
-            return obterHeadersSupabase(extra);
-        }
-
-        const tk = obterTokenValidoRel();
-        const headers = {
-            apikey: SUPABASE_KEY,
-            Authorization: `Bearer ${tk || SUPABASE_KEY}`
-        };
-
-        if (typeof extra === 'string' && extra.trim()) {
-            headers.Prefer = extra.trim();
-        } else if (extra && typeof extra === 'object') {
-            Object.assign(headers, extra);
-        }
-        return headers;
+         if (typeof obterHeadersSupabase === 'function') {
+             return obterHeadersSupabase(extra);
+         }
+         const authToken = localStorage.getItem('tokenEstoque') || token || SUPABASE_KEY;
+         const headers = { apikey: SUPABASE_KEY, Authorization: `Bearer ${authToken}` };
+         if (typeof extra === 'string' && extra.trim()) headers.Prefer = extra.trim();
+         else if (extra && typeof extra === 'object') Object.assign(headers, extra);
+         return headers;
     }
 
+     
     function escaparHtmlRel(valor) {
         return String(valor ?? '')
             .replace(/&/g, '&amp;')
