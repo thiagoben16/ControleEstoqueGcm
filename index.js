@@ -173,108 +173,110 @@ document.addEventListener('DOMContentLoaded', () => {
             .trim()
             .toLowerCase();
 
-    async function atualizarTotaisMesCards() {
-        try {
-            const agora = new Date();
-            const competenciaAtual = `${agora.getFullYear()}-${String(agora.getMonth() + 1).padStart(2, '0')}`;
-            const inicioMes = new Date(agora.getFullYear(), agora.getMonth(), 1).toISOString();
-            const fimMes = new Date(agora.getFullYear(), agora.getMonth() + 1, 1).toISOString();
-            const authToken = localStorage.getItem('tokenEstoque') || token || SUPABASE_KEY;
-            const headers = {
-                'Content-Type': 'application/json',
-                'apikey': SUPABASE_KEY,
-                'Authorization': `Bearer ${authToken}`
-            };
+  async function atualizarTotaisMesCards() {
+    try {
+        const agora = new Date();
+        const competenciaAtual = `${agora.getFullYear()}-${String(agora.getMonth() + 1).padStart(2, '0')}`;
+        const inicioMes = new Date(agora.getFullYear(), agora.getMonth(), 1).toISOString();
+        const fimMes = new Date(agora.getFullYear(), agora.getMonth() + 1, 1).toISOString();
+        const authToken = localStorage.getItem('tokenEstoque') || token || SUPABASE_KEY;
+        const headers = {
+            'Content-Type': 'application/json',
+            'apikey': SUPABASE_KEY,
+            'Authorization': `Bearer ${authToken}`
+        };
 
-            const [respSaidas, respMovs] = await Promise.all([
-                fetch(
-                    `${SUPABASE_URL}/rest/v1/entregas_unidade?select=quantidade_entregue,competencia,status_aprovacao&competencia=eq.${encodeURIComponent(competenciaAtual)}`,
-                    { method: 'GET', headers }
-                ),
-                fetch(
-                    `${SUPABASE_URL}/rest/v1/movimentacoes_estoque?select=tipo,quantidade,detalhe,created_at&and=(created_at.gte.${encodeURIComponent(inicioMes)},created_at.lt.${encodeURIComponent(fimMes)})&order=id.desc&limit=500`,
-                    { method: 'GET', headers }
-                )
-            ]);
+        const [respSaidas, respMovs] = await Promise.all([
+            fetch(
+                `${SUPABASE_URL}/rest/v1/entregas_unidade?select=quantidade_entregue,competencia,status_aprovacao&competencia=eq.${encodeURIComponent(competenciaAtual)}`,
+                { method: 'GET', headers }
+            ),
+            fetch(
+                `${SUPABASE_URL}/rest/v1/movimentacoes_estoque?select=tipo,quantidade,detalhe,created_at&and=(created_at.gte.${encodeURIComponent(inicioMes)},created_at.lt.${encodeURIComponent(fimMes)})&order=id.desc&limit=500`,
+                { method: 'GET', headers }
+            )
+        ]);
 
-            let saidasEntregas = 0;
-            if (respSaidas.ok) {
-                const linhasSaidas = await respSaidas.json();
-                if (Array.isArray(linhasSaidas)) {
-                    saidasEntregas = linhasSaidas
-                        .filter((item) => String(item.status_aprovacao || '').toLowerCase() !== 'pendente')
-                        .reduce((acc, item) => acc + (Number(item.quantidade_entregue ?? item.quantidade ?? 0) || 0), 0);
-                }
+        let saidasEntregas = 0;
+        if (respSaidas.ok) {
+            const linhasSaidas = await respSaidas.json();
+            if (Array.isArray(linhasSaidas)) {
+                saidasEntregas = linhasSaidas
+                    .filter((item) => {
+                        const statusAprov = String(item.status_aprovacao || '').toLowerCase();
+                        return !['pendente', 'recusada', 'cancelada'].includes(statusAprov);
+                    })
+                    .reduce((acc, item) => acc + (Number(item.quantidade_entregue ?? item.quantidade ?? 0) || 0), 0);
             }
-
-            let entradasMovs = 0;
-            let saidasMovs = 0;
-            if (respMovs.ok) {
-                const linhasMovs = await respMovs.json();
-                if (Array.isArray(linhasMovs)) {
-                    const norm = (v) => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
-                    for (const item of linhasMovs) {
-                        const detalheRaw = String(item.detalhe || '');
-                        const detalhe = norm(detalheRaw);
-                        const tipo = norm(item.tipo);
-
-                        if (
-                            detalhe.includes('pendente') ||
-                            tipo.includes('pendente') ||
-                            tipo.includes('edicao') ||
-                            tipo.includes('cadastro') ||
-                            tipo.includes('exclusao') ||
-                            detalheRaw.includes('"depois"') ||
-                            detalheRaw.includes('"antes"')
-                        ) {
-                            continue;
-                        }
-
-                        const ehEntrada = tipo.includes('entrada') || /^entrada\b/.test(detalhe);
-                        const ehSaida =
-                            tipo.includes('saida') ||
-                            tipo.includes('retir') ||
-                            tipo.includes('entrega') ||
-                            tipo.includes('baixa') ||
-                            /^saida\b/.test(detalhe);
-
-                        if (!ehEntrada && !ehSaida) continue;
-
-                        const mDoisPontos = detalhe.match(/:\s*(\d+)\b/);
-                        const mDireto = detalhe.match(/(?:entrada|saida|retirada|entrega|baixa)\s*(?:de|:|em)?\s*(\d+)\b/);
-                        const mSaldo = detalhe.match(/\(saldo[^)]*?(\d+)\s*->\s*(\d+)\)/);
-
-                        let qtdItem = 0;
-                        if (mDoisPontos) {
-                            qtdItem = Number(mDoisPontos[1]) || 0;
-                        } else if (mDireto) {
-                            qtdItem = Number(mDireto[1]) || 0;
-                        } else if (Number(item.quantidade ?? item.qtd ?? 0) > 0) {
-                            qtdItem = Number(item.quantidade ?? item.qtd) || 0;
-                        } else if (mSaldo) {
-                            const antes = Number(mSaldo[1]) || 0;
-                            const depois = Number(mSaldo[2]) || 0;
-                            qtdItem = ehSaida ? Math.max(0, antes - depois) : Math.max(0, depois - antes);
-                        }
-
-                        if (ehEntrada) entradasMovs += qtdItem;
-                        else if (ehSaida) saidasMovs += qtdItem;
-                    }
-                }
-            }
-
-        totalEntradasMes = entradasMovs;
-        totalSaidasMes = Math.max(saidasEntregas, saidasMovs);
-        const cardsMes = document.querySelectorAll('.resumo-cards .card');
-        if (cardsMes && cardsMes.length >= 4) {
-            const valEntrada = cardsMes[2].querySelector('.card-valor');
-            const valSaida = cardsMes[3].querySelector('.card-valor');
-            if (valEntrada) valEntrada.textContent = String(totalEntradasMes);
-            if (valSaida) valSaida.textContent = String(totalSaidasMes);
         }
-    
-        } catch (err) {
-            console.error('Erro ao atualizar saídas do mês nos cards:', err);
+
+        let entradasMovs = 0;
+        let saidasMovs = 0;
+        if (respMovs.ok) {
+            const linhasMovs = await respMovs.json();
+            if (Array.isArray(linhasMovs)) {
+                const norm = (v) => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+                for (const item of linhasMovs) {
+                    const detalheRaw = String(item.detalhe || '');
+                    const detalhe = norm(detalheRaw);
+                    const tipo = norm(item.tipo);
+
+                    if (
+                        detalhe.includes('pendente') ||
+                        tipo.includes('pendente') ||
+                        tipo.includes('edicao') ||
+                        tipo.includes('cadastro') ||
+                        tipo.includes('exclusao') ||
+                        detalheRaw.includes('"depois"') ||
+                        detalheRaw.includes('"antes"')
+                    ) {
+                        continue;
+                    }
+
+                    const ehEntrada = tipo.includes('entrada') || /^entrada\b/.test(detalhe);
+                    const ehSaida =
+                        tipo.includes('saida') ||
+                        tipo.includes('retir') ||
+                        tipo.includes('entrega') ||
+                        tipo.includes('baixa') ||
+                        /^saida\b/.test(detalhe);
+
+                    if (!ehEntrada && !ehSaida) continue;
+
+                    const qtdColuna = Number(item.quantidade ?? item.qtd);
+                    let qtdItem = 0;
+
+                    if (Number.isFinite(qtdColuna) && qtdColuna > 0) {
+                        qtdItem = qtdColuna;
+                    } else {
+                        const mQtd = detalhe.match(/\b(?:qtd|qtde|quantidade)\s*[:=]?\s*(\d+)\b/);
+                        const mUn = detalhe.match(/\b(\d+)\s*(?:un|und|unid|unidades|cx|pct|kg|l)\b/);
+                        if (mQtd) qtdItem = Number(mQtd[1]) || 0;
+                        else if (mUn) qtdItem = Number(mUn[1]) || 0;
+                    }
+
+                    if (qtdItem > 100000) {
+                        console.warn('Movimentação suspeita ignorada no card:', item);
+                        continue;
+                    }
+
+                    if (ehEntrada) entradasMovs += qtdItem;
+                    else if (ehSaida) saidasMovs += qtdItem;
+                }
+            }
+        }
+
+            totalEntradasMes = entradasMovs;
+            totalSaidasMes = saidasEntregas > 0 ? saidasEntregas : saidasMovs;
+            const cardsMes = document.querySelectorAll('.resumo-cards .card');
+            if (cardsMes && cardsMes.length >= 4) {
+                const valEntrada = cardsMes[2].querySelector('.card-valor');
+                const valSaida = cardsMes[3].querySelector('.card-valor');
+                if (valEntrada) valEntrada.textContent = String(totalEntradasMes);
+                if (valSaida) valSaida.textContent = String(totalSaidasMes);
+            }
+         } catch (err) {
+        console.error('Erro ao atualizar saídas do mês nos cards:', err);
         }
     }
 
