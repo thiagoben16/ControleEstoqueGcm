@@ -165,12 +165,13 @@ function renderizarLinhasTabela(produtos) {
                 <td style="white-space:nowrap;">${escaparHtmlTabela(patrimonio)}</td>
                 <td style="white-space:nowrap;">${escaparHtmlTabela(categoria)}</td>
                 <td style="white-space:nowrap;">${escaparHtmlTabela(localizacao)}</td>
-                <td style="white-space:nowrap;">${escaparHtmlTabela(unidade)}</td>
                 <td style="white-space:nowrap;font-weight:700;">${escaparHtmlTabela(quantidade)}</td>
-                <td style="white-space:nowrap;">${loteValidade}</td>
+                <td style="white-space:nowrap;">${escaparHtmlTabela(unidade)}</td>
+                <td style="white-space:nowrap;" title="${escaparHtmlTabela(loteValidade)}">
+                    <span class="badge-status ${status.classe}">${escaparHtmlTabela(status.texto)}</span>
+                </td>
                 <td style="white-space:nowrap;">
-                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                        <span class="badge-status ${status.classe}">${escaparHtmlTabela(status.texto)}</span>
+                    <div class="acoes-linha">
                         <button type="button" class="btn-acao-editar" data-id="${escaparHtmlTabela(id)}" title="Editar">Editar</button>
                         <button type="button" class="btn-acao-excluir" data-id="${escaparHtmlTabela(id)}" title="Excluir">Excluir</button>
                     </div>
