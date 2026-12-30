@@ -474,3 +474,20 @@
     window.atualizarCardsEstoqueBanco = atualizarCardsEstoqueBanco;
     window.calculaStatus = calculaStatus;
 })();
+// --- COLE NO FINAL DO js/index.js (fora de inicializarIndexEstoque) ---
+document.addEventListener('DOMContentLoaded', () => {
+    const btnSairHeader = document.querySelector(
+        'header button:last-of-type, .header button:last-of-type, #btn-sair, #btnSair, #sair, #logout, [data-acao="sair"], [data-logout], .btn-sair'
+    );
+
+    if (btnSairHeader && btnSairHeader.dataset.bindSair !== '1') {
+        btnSairHeader.dataset.bindSair = '1';
+        btnSairHeader.addEventListener('click', (e) => {
+            e.preventDefault();
+            ['tokenEstoque', 'refreshTokenEstoque', 'usuarioEstoque', 'sb-access-token']
+                .forEach((k) => localStorage.removeItem(k));
+            sessionStorage.clear();
+            window.location.href = 'login.html';
+        });
+    }
+});
