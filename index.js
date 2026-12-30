@@ -282,6 +282,24 @@
         }
     }
 
+    async function buscarPaginadoSupabaseCard(endpoint, headers) {
+        const out = [];
+        const step = 1000;
+        let offset = 0;
+        const sep = endpoint.includes('?') ? '&' : '?';
+
+        while (true) {
+            const resp = await fetch(`${SUPABASE_URL}/rest/v1/${endpoint}${sep}limit=${step}&offset=${offset}`, { headers });
+            if (!resp.ok) throw new Error(`HTTP ${resp.status} em ${endpoint}`);
+            const rows = await resp.json();
+            if (!Array.isArray(rows) || !rows.length) break;
+            out.push(...rows);
+            if (rows.length < step) break;
+            offset += step;
+        }
+        return out;
+    }
+
 
   async function atualizarCardsEstoqueBanco() {
         const headers = typeof obterHeadersSupabase === 'function'
