@@ -356,7 +356,6 @@ function iniciarRelatoriosEstoque() {
                 return true;
             });
 
-            // --- ANÁLISE DE DEMANDA E CONSUMO POR UNIDADE ---
             const resumoPorUnidade = new Map();
             const consumoPorMaterialUnidade = new Map();
             const consumoPorCompetencia = new Map();
@@ -501,7 +500,7 @@ function iniciarRelatoriosEstoque() {
                             <small style="color:#64748b;">Base completa: ${produtos.length} produtos • ${unidades.length} unidades • ${entregas.length} entregas • ${movimentacoes.length} registros de auditoria</small>
                         </div>
                         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                            <button type="button" id="btn-exportar-csv-relatorio" style="padding:8px 14px;border:1px solid #0f766e;border-radius:8px;background:#f0fdfa;color:#0f766e;font-weight:700;cursor:pointer;">Exportar CSV</button>
+                            <button type="button" id="btn-exportar-csv-relatorio" style="padding:8px 14px;border:1px solid #0f766e;border-radius:8px;background:#f0fdfa;color:#0f766e;font-weight:700;cursor:pointer;">Exportar Planilha</button>
                             <button type="button" id="btn-imprimir-relatorio" style="padding:8px 14px;border:1px solid #cbd5e1;border-radius:8px;background:#f8fafc;font-weight:700;cursor:pointer;">Imprimir</button>
                             <button type="button" id="btn-fechar-relatorio" style="padding:8px 14px;border:0;border-radius:8px;background:#ef4444;color:#fff;font-weight:700;cursor:pointer;">Fechar</button>
                         </div>
@@ -858,40 +857,138 @@ function iniciarRelatoriosEstoque() {
             });
 
             document.getElementById('btn-exportar-csv-relatorio')?.addEventListener('click', () => {
-                let csvLinhas = [];
-                let nomeArquivo = 'relatorio-estoque.csv';
+                const esc = (v) => String(v ?? '')
+                    .replace(/&/g, '&amp;')
+                    .replace(/</g, '&lt;')
+                    .replace(/>/g, '&gt;')
+                    .replace(/"/g, '&quot;');
+
+                const emitidoEm = new Date().toLocaleString('pt-BR');
+                const estiloBase = `
+                    <style>
+                        table { border-collapse: collapse; font-family: Calibri, Arial, sans-serif; font-size: 11pt; }
+                        .titulo { background: #0f172a; color: #ffffff; font-size: 15pt; font-weight: bold; padding: 10px; }
+                        .sub { background: #f1f5f9; color: #334155; font-size: 10pt; padding: 6px 10px; }
+                        .kpi-lbl { background: #e2e8f0; color: #0f172a; font-weight: bold; border: 1px solid #cbd5e1; padding: 6px; }
+                        .kpi-val { background: #ffffff; font-weight: bold; font-size: 12pt; border: 1px solid #cbd5e1; padding: 6px; text-align: center; }
+                        th { background: #1e293b; color: #ffffff; font-weight: bold; border: 1px solid #0f172a; padding: 8px; text-align: left; }
+                        td { border: 1px solid #cbd5e1; padding: 6px 8px; vertical-align: middle; }
+                        tr:nth-child(even) td { background: #f8fafc; }
+                        .num { text-align: right; mso-number-format: "0"; }
+                        .txt { mso-number-format: "\\@"; }
+                        .st-ok { background: #dcfce7; color: #166534; font-weight: bold; text-align: center; }
+                        .st-baixo { background: #fef3c7; color: #92400e; font-weight: bold; text-align: center; }
+                        .st-zero { background: #fee2e2; color: #991b1b; font-weight: bold; text-align: center; }
+                    </style>
+                `;
+
+                let htmlPlanilha = '';
+                let nomeArquivo = 'relatorio-estoque.xls';
 
                 if (abaAtivaRelatorio === 'unidades') {
-                    nomeArquivo = 'analise-consumo-unidades.csv';
-                    csvLinhas.push(['Unidade', 'Material', 'Qtd Total Recebida', 'Unidade Medida', 'Numero Pedidos', 'Media por Pedido', 'Media Mensal'].join(';'));
-                    listaMatrizConsumo.forEach((m) => {
-                        csvLinhas.push([
-                            `"${String(m.unidadeNome).replace(/"/g, '""')}"`,
-                            `"${String(m.material).replace(/"/g, '""')}"`,
-                            m.qtdTotal,
-                            `"${m.unMedida}"`,
-                            m.ocorrencias,
-                            (m.qtdTotal / Math.max(1, m.ocorrencias)).toFixed(2).replace('.', ','),
-                            (m.qtdTotal / Math.max(1, m.meses.size)).toFixed(2).replace('.', ',')
-                        ].join(';'));
-                    });
+                    nomeArquivo = `analise-consumo-unidades-${new Date().toISOString().slice(0, 10)}.xls`;
+                    const linhasUnid = listaMatrizConsumo.map((m) => {
+                        const mediaPed = (m.qtdTotal / Math.max(1, m.ocorrencias)).toFixed(1);
+                        const mediaMes = (m.qtdTotal / Math.max(1, m.meses.size)).toFixed(1);
+                        return `
+                            <tr>
+                                <td class="txt">${esc(m.unidadeNome)}</td>
+                                <td class="txt">${esc(m.material)}</td>
+                                <td class="num">${Number(m.qtdTotal) || 0}</td>
+                                <td class="txt">${esc(m.unMedida || 'UN')}</td>
+                                <td class="num">${Number(m.ocorrencias) || 0}</td>
+                                <td class="num">${esc(mediaPed)}</td>
+                                <td class="num">${esc(mediaMes)}</td>
+                            </tr>
+                        `;
+                    }).join('');
+
+                    htmlPlanilha = `
+                        <table>
+                            <tr><td colspan="7" class="titulo">SMAS — ANÁLISE DE CONSUMO POR UNIDADE</td></tr>
+                            <tr><td colspan="7" class="sub">Emitido em: ${esc(emitidoEm)} | Registros: ${listaMatrizConsumo.length}</td></tr>
+                            <tr><td colspan="7"></td></tr>
+                            <thead>
+                                <tr>
+                                    <th>Unidade</th>
+                                    <th>Material</th>
+                                    <th>Qtd. Total Recebida</th>
+                                    <th>Unidade Medida</th>
+                                    <th>Nº de Pedidos</th>
+                                    <th>Média por Pedido</th>
+                                    <th>Média Mensal</th>
+                                </tr>
+                            </thead>
+                            <tbody>${linhasUnid}</tbody>
+                        </table>
+                    `;
                 } else {
-                    nomeArquivo = 'inventario-geral-estoque.csv';
-                    csvLinhas.push(['Produto', 'Categoria', 'Localizacao', 'Lotes Ativos', 'Validade', 'Qtd Atual', 'Unidade Medida'].join(';'));
-                    produtosFiltrados.forEach((p) => {
-                        csvLinhas.push([
-                            `"${String(p.produto || '').replace(/"/g, '""')}"`,
-                            `"${String(p.categoria || '').replace(/"/g, '""')}"`,
-                            `"${String(p.localizacao || '').replace(/"/g, '""')}"`,
-                            `"${String(p._resumoLotes || '').replace(/"/g, '""')}"`,
-                            `"${String(p._validadeExibicao || '').replace(/"/g, '""')}"`,
-                            p.quantidade ?? 0,
-                            `"${String(p.un_medida || '').replace(/"/g, '""')}"`
-                        ].join(';'));
-                    });
+                    nomeArquivo = `inventario-geral-estoque-${new Date().toISOString().slice(0, 10)}.xls`;
+                    const linhasProd = produtosFiltrados.map((p) => {
+                        const qtd = Number(p.quantidade ?? 0);
+                        const min = Number(p.estoque_minimo ?? 30) || 30;
+                        let statusTxt = 'Normal';
+                        let statusCls = 'st-ok';
+                        if (qtd <= 0) {
+                            statusTxt = 'Zerado';
+                            statusCls = 'st-zero';
+                        } else if (qtd <= min) {
+                            statusTxt = 'Estoque Baixo';
+                            statusCls = 'st-baixo';
+                        }
+
+                        return `
+                            <tr>
+                                <td class="txt">${esc(p.produto || '-')}</td>
+                                <td class="txt">${esc(p.categoria || '-')}</td>
+                                <td class="txt">${esc(p.localizacao || '-')}</td>
+                                <td class="txt">${esc(p._resumoLotes || '-')}</td>
+                                <td class="txt">${esc(p._validadeExibicao || '-')}</td>
+                                <td class="num">${qtd}</td>
+                                <td class="txt">${esc(p.un_medida || 'UN')}</td>
+                                <td class="${statusCls}">${statusTxt}</td>
+                            </tr>
+                        `;
+                    }).join('');
+
+                    htmlPlanilha = `
+                        <table>
+                            <tr><td colspan="8" class="titulo">SMAS — INVENTÁRIO GERAL DE ESTOQUE</td></tr>
+                            <tr><td colspan="8" class="sub">Emitido em: ${esc(emitidoEm)} | Total filtrado: ${produtosFiltrados.length}</td></tr>
+                            <tr>
+                                <td class="kpi-lbl">Produtos</td><td class="kpi-val">${produtosFiltrados.length}</td>
+                                <td class="kpi-lbl">Vencidos</td><td class="kpi-val">${produtosVencidos.length}</td>
+                                <td class="kpi-lbl">Estoque Baixo</td><td class="kpi-val">${produtosBaixo.length}</td>
+                                <td class="kpi-lbl">Zerados</td><td class="kpi-val">${produtosZerados.length}</td>
+                            </tr>
+                            <tr><td colspan="8"></td></tr>
+                            <thead>
+                                <tr>
+                                    <th>Produto</th>
+                                    <th>Categoria</th>
+                                    <th>Localização</th>
+                                    <th>Lotes Ativos</th>
+                                    <th>Validade</th>
+                                    <th>Qtd. Atual</th>
+                                    <th>Unidade Medida</th>
+                                    <th>Status</th>
+                                </tr>
+                            </thead>
+                            <tbody>${linhasProd}</tbody>
+                        </table>
+                    `;
                 }
 
-                const blob = new Blob(['\uFEFF' + csvLinhas.join('\n')], { type: 'text/csv;charset=utf-8;' });
+                const conteudo = `
+                    <html xmlns:o="urn:schemas-microsoft-com:office:office"
+                          xmlns:x="urn:schemas-microsoft-com:office:excel"
+                          xmlns="http://www.w3.org/TR/REC-html40">
+                    <head><meta charset="utf-8">${estiloBase}</head>
+                    <body>${htmlPlanilha}</body>
+                    </html>
+                `;
+
+                const blob = new Blob(['\uFEFF' + conteudo], { type: 'application/vnd.ms-excel;charset=utf-8;' });
                 const url = URL.createObjectURL(blob);
                 const a = document.createElement('a');
                 a.href = url;
