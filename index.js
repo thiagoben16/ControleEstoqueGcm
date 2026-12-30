@@ -228,7 +228,7 @@
         try {
             const [respMovs, respEntregas] = await Promise.all([
                 fetch(
-                    `${SUPABASE_URL}/rest/v1/movimentacoes_estoque?select=tipo,quantidade,created_at&created_at=gte.${encodeURIComponent(inicioMesLocal)}&created_at=lt.${encodeURIComponent(fimMesLocal)}`,
+                    `${SUPABASE_URL}/rest/v1/movimentacoes_estoque?select=*}`,
                     { headers }
                 ),
                 fetch(
