@@ -115,44 +115,42 @@ function normalizarChaveStatusFiltro(valor) {
 
 function aplicarFiltrosLocais(produtos) {
     const lista = Array.isArray(produtos) ? produtos : [];
-    const termo = (inputBusca ? inputBusca.value : '').trim().toLowerCase();
-    const elFiltroStatus = typeof filtroStatus !== 'undefined' && filtroStatus
-        ? filtroStatus
-        : (document.getElementById('filtro-status') || document.getElementById('filtroStatus'));
-    const statusSel = normalizarChaveStatusFiltro(elFiltroStatus ? elFiltroStatus.value : 'todos');
+    const elBusca = document.getElementById('busca-produto')
+        || document.getElementById('input-busca')
+        || (typeof inputBusca !== 'undefined' ? inputBusca : null);
+    const termo = String(elBusca && typeof elBusca.value === 'string' ? elBusca.value : '')
+        .trim()
+        .toLowerCase();
+
+    const elFiltroStatus = document.getElementById('filtro-status')
+        || document.getElementById('filtroStatus')
+        || (typeof filtroStatus !== 'undefined' ? filtroStatus : null);
+    const rawStatus = String(elFiltroStatus ? elFiltroStatus.value : 'todosItens').trim();
+    const statusSel = normalizarChaveStatusFiltro(rawStatus);
 
     return lista.filter((prod) => {
-        const nome = String(prod.produto || prod.nome || '').toLowerCase();
-        const patrimonio = String(prod.patrimonio || '').toLowerCase();
-        const categoria = String(prod.categoria || '').toLowerCase();
-        const codigo = String(prod.codigo_barras || '').toLowerCase();
-        const lote = String(prod.numero_lote || '').toLowerCase();
+        if (termo) {
+            const campos = [
+                prod.produto,
+                prod.nome,
+                prod.patrimonio,
+                prod.categoria,
+                prod.codigo_barras,
+                prod.numero_lote
+            ].map((v) => String(v || '').toLowerCase());
+            if (!campos.some((c) => c.includes(termo))) return false;
+        }
 
-        const bateTexto = !termo
-            || nome.includes(termo)
-            || patrimonio.includes(termo)
-            || categoria.includes(termo)
-            || codigo.includes(termo)
-            || lote.includes(termo);
-
-        if (!bateTexto) return false;
-
-        if (statusSel === 'todos') return true;
+        if (!rawStatus || rawStatus === 'todosItens' || statusSel === 'todos') return true;
 
         const qtd = Number(prod.quantidade) || 0;
         const st = calcularStatusProduto(prod.quantidade, prod.estoque_minimo);
         const statusCalc = normalizarChaveStatusFiltro(st.texto);
         const statusBanco = normalizarChaveStatusFiltro(prod.status);
 
-        if (statusSel === 'baixo') {
-            return statusCalc === 'baixo' || statusBanco === 'baixo';
-        }
-        if (statusSel === 'normal') {
-            return statusCalc === 'normal' || statusBanco === 'normal';
-        }
-        if (statusSel === 'sem') {
-            return statusCalc === 'sem' || qtd <= 0;
-        }
+        if (statusSel === 'baixo') return statusCalc === 'baixo' || statusBanco === 'baixo';
+        if (statusSel === 'normal') return statusCalc === 'normal' || statusBanco === 'normal';
+        if (statusSel === 'sem') return statusCalc === 'sem' || qtd <= 0;
 
         return statusCalc === statusSel || statusBanco === statusSel;
     });
@@ -164,7 +162,23 @@ function renderizarLinhasTabela(produtos) {
     const base = Array.isArray(produtos) ? produtos : listaProdutosCache;
     const colspan = obterColspanTabela();
     const totalBanco = Array.isArray(listaProdutosCache) ? listaProdutosCache.length : 0;
-    const filtrados = aplicarFiltrosLocais(base);
+
+    // Se o usuário chamou renderizarLinhasTabela(listaProdutosCache) com o cache cheio
+    // e o filtro ainda assim zerar por causa de texto preso no input de busca, limpa só se não houver foco no input.
+    let filtrados = aplicarFiltrosLocais(base);
+    const elBusca = document.getElementById('busca-produto')
+        || document.getElementById('input-busca')
+        || (typeof inputBusca !== 'undefined' ? inputBusca : null);
+
+    if (filtrados.length === 0 && totalBanco > 0 && elBusca && elBusca.value && document.activeElement !== elBusca) {
+        const elFiltroStatus = document.getElementById('filtro-status')
+            || document.getElementById('filtroStatus');
+        const statusAtual = normalizarChaveStatusFiltro(elFiltroStatus ? elFiltroStatus.value : 'todos');
+        if (statusAtual === 'todos') {
+            elBusca.value = '';
+            filtrados = aplicarFiltrosLocais(base);
+        }
+    }
 
     if (totalRegistros) {
         totalRegistros.textContent = filtrados.length !== totalBanco
@@ -237,17 +251,18 @@ buscarProdutos = async function (forcarRender = true) {
 
         const normalizada = lista.map((prod) => {
             const lotes = lotesPorProdutoCache.get(String(prod.id ?? '').trim()) || [];
+            const qtdBanco = Number(prod.quantidade) || 0;
             if (lotes.length > 0) {
                 const somaLotes = lotes.reduce((acc, l) => acc + (Number(l.quantidade_atual) || 0), 0);
                 const lotePrincipal = lotes[0];
                 return {
                     ...prod,
-                    quantidade: somaLotes,
+                    quantidade: somaLotes > 0 ? somaLotes : qtdBanco,
                     numero_lote: lotePrincipal.numero_lote || prod.numero_lote,
                     validade: lotePrincipal.validade || prod.validade
                 };
             }
-            return prod;
+            return { ...prod, quantidade: qtdBanco };
         });
 
         listaProdutosCache = normalizada;
@@ -265,14 +280,18 @@ buscarProdutos = async function (forcarRender = true) {
 };
 
 function inicializarEventosTabela() {
-    if (inputBusca && inputBusca.dataset.filtroTabelaAnexado !== '1') {
-        inputBusca.dataset.filtroTabelaAnexado = '1';
-        inputBusca.addEventListener('input', () => renderizarLinhasTabela(listaProdutosCache));
+    const elBusca = document.getElementById('busca-produto')
+        || document.getElementById('input-busca')
+        || (typeof inputBusca !== 'undefined' ? inputBusca : null);
+
+    if (elBusca && elBusca.dataset.filtroTabelaAnexado !== '1') {
+        elBusca.dataset.filtroTabelaAnexado = '1';
+        elBusca.addEventListener('input', () => renderizarLinhasTabela(listaProdutosCache));
     }
 
-    const elFiltroStatus = typeof filtroStatus !== 'undefined' && filtroStatus
-        ? filtroStatus
-        : (document.getElementById('filtro-status') || document.getElementById('filtroStatus'));
+    const elFiltroStatus = document.getElementById('filtro-status')
+        || document.getElementById('filtroStatus')
+        || (typeof filtroStatus !== 'undefined' ? filtroStatus : null);
 
     if (elFiltroStatus && elFiltroStatus.dataset.filtroTabelaAnexado !== '1') {
         elFiltroStatus.dataset.filtroTabelaAnexado = '1';
@@ -309,11 +328,3 @@ if (document.readyState === 'loading') {
 window.buscarProdutos = buscarProdutos;
 window.renderizarLinhasTabela = renderizarLinhasTabela;
 window.calcularStatusProduto = calcularStatusProduto;
-/*```[cite: 4]
-
-### O que foi ajustado
-* **`normalizarChaveStatusFiltro()`:** converte `estoqueBaixo` → `baixo`, `estoqueNormal` → `normal`, `todosItens` → `todos` e remove acentos/espaços/camelCase antes de comparar.
-* **`aplicarFiltrosLocais()`:** passa a aceitar `filtroStatus` ou `filtro-status` e compara usando a chave normalizada em cima do status calculado (`<= 30` = baixo, `> 30` = normal), com fallback no `prod.status` se precisar.
-* **`renderizarLinhasTabela()`:** se alguém chamar sem argumento, cai para `listaProdutosCache` em vez de quebrar.
-
-Salve o arquivo, dê **Ctrl+Shift+R** no navegador e teste os três valores do `<select>`. Se ainda ficar vazio ao trocar o filtro, aí sim vale olhar se `produtos.js` tem outro `addEventListener('change')` no `#filtro-status`.*/
