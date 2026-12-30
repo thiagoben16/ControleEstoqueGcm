@@ -1,5 +1,6 @@
 (function inicializarIndexEstoque() {
     let timerRefreshToken = null;
+    const LIMITE_ESTOQUE_BAIXO_PADRAO = 30;
 
     function obterHeadersEstoque() {
         const token = localStorage.getItem('tokenEstoque') || localStorage.getItem('refreshTokenEstoque') || SUPABASE_KEY;
@@ -69,11 +70,13 @@
         return itens;
     }
 
-    function calculaStatus(quantidade, estoqueMinimo) {
+    function calculaStatus(quantidade, estoqueMinimo = LIMITE_ESTOQUE_BAIXO_PADRAO) {
         const qtd = Number(quantidade) || 0;
-        const min = Number(estoqueMinimo) || 0;
+        const min = Number.isFinite(Number(estoqueMinimo)) && Number(estoqueMinimo) > 0
+            ? Number(estoqueMinimo)
+            : LIMITE_ESTOQUE_BAIXO_PADRAO;
         if (qtd <= 0) return 'Sem Estoque';
-        if (min > 0 && qtd <= min) return 'Estoque Baixo';
+        if (qtd <= min) return 'Estoque Baixo';
         return 'Normal';
     }
 
@@ -86,7 +89,7 @@
 
         if (!inputQtd || !alvoStatus) return;
         const qtd = Number(inputQtd.value) || 0;
-        const min = inputMin ? (Number(inputMin.value) || 0) : 0;
+        const min = inputMin ? (Number(inputMin.value) || LIMITE_ESTOQUE_BAIXO_PADRAO) : LIMITE_ESTOQUE_BAIXO_PADRAO;
         const novoStatus = calculaStatus(qtd, min);
 
         if (alvoStatus.tagName === 'SELECT') {
@@ -301,14 +304,14 @@
 
         try {
             const [produtos, lotes] = await Promise.all([
-                buscarPaginadoSupabaseCard('produtos?select=*&order=id.asc', headers).catch(() => []),
+                buscarPaginadoSupabaseCard('produtos?select=id,quantidade,validade&order=id.asc', headers).catch(() => []),
                 buscarPaginadoSupabaseCard('lotes_produto?select=produto_id,validade,quantidade_atual&quantidade_atual=gt.0', headers).catch(() => [])
             ]);
 
             const lista = Array.isArray(produtos) ? produtos : [];
             const mapaLotes = new Map();
             for (const l of (Array.isArray(lotes) ? lotes : [])) {
-                const k = String(l.produto_id ?? '');
+                const k = String(l.produto_id ?? '').trim();
                 if (!k) continue;
                 (mapaLotes.get(k) || mapaLotes.set(k, []).get(k)).push(l);
             }
@@ -320,12 +323,15 @@
             let vencidos = 0;
 
             for (const p of lista) {
-                const lp = mapaLotes.get(String(p.id)) || [];
-                const qtd = lp.length
-                    ? lp.reduce((s, l) => s + (Number(l.quantidade_atual) || 0), 0)
-                    : (Number(p.quantidade) || 0);
-                const min = Number(p.estoque_minimo) || 0;
-                if (qtd > 0 && min > 0 && qtd <= min) estoqueBaixo++;
+                const lp = mapaLotes.get(String(p.id ?? '').trim()) || [];
+                const qtdLotes = lp.reduce((s, l) => s + (Number(l.quantidade_atual) || 0), 0);
+                const qtdProd = Number(p.quantidade) || 0;
+                const qtd = lp.length ? qtdLotes : qtdProd;
+
+                const minCol = Number(p.estoque_minimo);
+                const min = Number.isFinite(minCol) && minCol > 0 ? minCol : LIMITE_ESTOQUE_BAIXO_PADRAO;
+
+                if (qtd > 0 && qtd <= min) estoqueBaixo++;
 
                 const datas = [p.validade, ...lp.map(l => l.validade)]
                     .map(parseDataLocalCard)
@@ -484,7 +490,6 @@
         }, true);
     }
 
-    // Liga o botão Sair imediatamente (mesmo se o DOMContentLoaded já tiver ocorrido)
     configurarBotaoSair();
 
     document.addEventListener('DOMContentLoaded', async () => {
