@@ -1,5 +1,6 @@
 let listaProdutosCache = [];
 let lotesPorProdutoCache = new Map();
+const LIMITE_ESTOQUE_BAIXO_TABELA = 30;
 
 function obterHeadersTabela(extra = {}) {
     if (typeof obterHeadersSupabase === 'function') {
@@ -35,14 +36,27 @@ function formatarDataValidadeTabela(valor) {
     return escaparHtmlTabela(str);
 }
 
-function calcularStatusProduto(quantidade, estoqueMinimo) {
+function formatarLoteValidadeTabela(lote, validade) {
+    const loteLimpo = String(lote || '').trim();
+    const valLimpa = formatarDataValidadeTabela(validade);
+    const temLote = loteLimpo && loteLimpo !== '-';
+    const temVal = valLimpa && valLimpa !== '-';
+
+    if (temLote && temVal) return `${escaparHtmlTabela(loteLimpo)} · ${valLimpa}`;
+    if (temLote) return escaparHtmlTabela(loteLimpo);
+    if (temVal) return valLimpa;
+    return '-';
+}
+
+function calcularStatusProduto(quantidade, estoqueMinimo = LIMITE_ESTOQUE_BAIXO_TABELA) {
     const qtd = Number(quantidade) || 0;
-    const min = Number(estoqueMinimo) || 0;
+    const minBruto = Number(estoqueMinimo);
+    const min = Number.isFinite(minBruto) && minBruto > 0 ? minBruto : LIMITE_ESTOQUE_BAIXO_TABELA;
 
     if (qtd <= 0) {
         return { texto: 'Sem Estoque', classe: 'status-critico' };
     }
-    if (min > 0 && qtd <= min) {
+    if (qtd <= min) {
         return { texto: 'Estoque Baixo', classe: 'status-alerta' };
     }
     return { texto: 'Normal', classe: 'status-ok' };
@@ -71,7 +85,8 @@ async function buscarLotesAtivosMapa() {
         if (!Array.isArray(lotes)) return mapa;
 
         for (const lote of lotes) {
-            const chave = String(lote.produto_id);
+            const chave = String(lote.produto_id ?? '').trim();
+            if (!chave) continue;
             if (!mapa.has(chave)) {
                 mapa.set(chave, []);
             }
@@ -120,7 +135,6 @@ function renderizarLinhasTabela(produtos) {
     const totalBanco = Array.isArray(listaProdutosCache) ? listaProdutosCache.length : 0;
     const filtrados = aplicarFiltrosLocais(produtos);
 
-    // Exibe claramente quando há filtro ativo vs total carregado do banco
     if (totalRegistros) {
         totalRegistros.textContent = filtrados.length !== totalBanco
             ? `${filtrados.length} de ${totalBanco}`
@@ -133,31 +147,33 @@ function renderizarLinhasTabela(produtos) {
     }
 
     tabelaCorpo.innerHTML = filtrados.map((prod) => {
-        const id = prod.id;
+        const id = String(prod.id ?? '');
+        const idCurto = id.length > 8 ? `${id.slice(0, 8)}…` : (id || '-');
         const nome = prod.produto || prod.nome || '-';
         const patrimonio = prod.patrimonio || '-';
         const categoria = prod.categoria || '-';
         const localizacao = prod.localizacao || '-';
         const unidade = prod.un_medida || prod.unidade || 'UN';
         const quantidade = Number(prod.quantidade) || 0;
-        const lote = prod.numero_lote || '-';
-        const validade = formatarDataValidadeTabela(prod.validade);
+        const loteValidade = formatarLoteValidadeTabela(prod.numero_lote, prod.validade);
         const status = calcularStatusProduto(quantidade, prod.estoque_minimo);
 
         return `
             <tr data-id="${escaparHtmlTabela(id)}">
-                <td>${escaparHtmlTabela(id)}</td>
-                <td>${escaparHtmlTabela(nome)}</td>
-                <td>${escaparHtmlTabela(patrimonio)}</td>
-                <td>${escaparHtmlTabela(categoria)}</td>
-                <td>${escaparHtmlTabela(localizacao)}</td>
-                <td>${escaparHtmlTabela(unidade)}</td>
-                <td>${escaparHtmlTabela(quantidade)}</td>
-                <td>${escaparHtmlTabela(lote)} / ${escaparHtmlTabela(validade)}</td>
-                <td>
-                    <span class="badge-status ${status.classe}">${escaparHtmlTabela(status.texto)}</span>
-                    <button type="button" class="btn-acao-editar" data-id="${escaparHtmlTabela(id)}" title="Editar">Editar</button>
-                    <button type="button" class="btn-acao-excluir" data-id="${escaparHtmlTabela(id)}" title="Excluir">Excluir</button>
+                <td title="${escaparHtmlTabela(id)}" style="white-space:nowrap;font-family:monospace;font-size:12px;">${escaparHtmlTabela(idCurto)}</td>
+                <td style="font-weight:600;min-width:180px;">${escaparHtmlTabela(nome)}</td>
+                <td style="white-space:nowrap;">${escaparHtmlTabela(patrimonio)}</td>
+                <td style="white-space:nowrap;">${escaparHtmlTabela(categoria)}</td>
+                <td style="white-space:nowrap;">${escaparHtmlTabela(localizacao)}</td>
+                <td style="white-space:nowrap;">${escaparHtmlTabela(unidade)}</td>
+                <td style="white-space:nowrap;font-weight:700;">${escaparHtmlTabela(quantidade)}</td>
+                <td style="white-space:nowrap;">${loteValidade}</td>
+                <td style="white-space:nowrap;">
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                        <span class="badge-status ${status.classe}">${escaparHtmlTabela(status.texto)}</span>
+                        <button type="button" class="btn-acao-editar" data-id="${escaparHtmlTabela(id)}" title="Editar">Editar</button>
+                        <button type="button" class="btn-acao-excluir" data-id="${escaparHtmlTabela(id)}" title="Excluir">Excluir</button>
+                    </div>
                 </td>
             </tr>
         `;
@@ -187,9 +203,8 @@ buscarProdutos = async function (forcarRender = true) {
 
         lotesPorProdutoCache = await buscarLotesAtivosMapa();
 
-        // Apenas leitura: calcula exibição consolidada com lotes sem disparar PATCH silencioso ao abrir a tela
         const normalizada = lista.map((prod) => {
-            const lotes = lotesPorProdutoCache.get(String(prod.id)) || [];
+            const lotes = lotesPorProdutoCache.get(String(prod.id ?? '').trim()) || [];
             if (lotes.length > 0) {
                 const somaLotes = lotes.reduce((acc, l) => acc + (Number(l.quantidade_atual) || 0), 0);
                 const lotePrincipal = lotes[0];
@@ -231,7 +246,6 @@ function inicializarEventosTabela() {
         elFiltroStatus.dataset.filtroTabelaAnexado = '1';
         elFiltroStatus.addEventListener('change', () => renderizarLinhasTabela(listaProdutosCache));
     }
-      
 
     if (tabelaCorpo && tabelaCorpo.dataset.acoesTabelaAnexadas !== '1') {
         tabelaCorpo.dataset.acoesTabelaAnexadas = '1';
