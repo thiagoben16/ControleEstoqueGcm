@@ -106,7 +106,7 @@ function aplicarFiltrosLocais(produtos) {
 
         if (!bateTexto) return false;
 
-        if (!statusSel || statusSel === 'todos') return true;
+        if (!statusSel || statusSel.startsWith('todos')) return true;
 
         const st = calcularStatusProduto(prod.quantidade, prod.estoque_minimo);
         return st.texto.toLowerCase().includes(statusSel);

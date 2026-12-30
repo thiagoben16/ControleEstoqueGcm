@@ -20,6 +20,45 @@
         return `${ano}-${mes}-${dia}`;
     }
 
+    function parseDataLocalCard(valor) {
+        if (!valor || /indeterminado/i.test(String(valor))) return null;
+        if (typeof parseDataValidadeRelatorio === 'function') {
+            const dt = parseDataValidadeRelatorio(valor);
+            if (dt && !Number.isNaN(dt.getTime())) {
+                dt.setHours(0, 0, 0, 0);
+                return dt;
+            }
+        }
+        const s = String(valor).trim();
+        let m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+        m = s.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+        if (m) return new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
+        return null;
+    }
+
+    async function buscarPaginadoSupabaseCard(endpoint, headers) {
+        if (typeof fetchTodasPaginasSupabase === 'function') {
+            return await fetchTodasPaginasSupabase(`${SUPABASE_URL}/rest/v1/${endpoint}`, headers);
+        }
+        const itens = [];
+        const tamanho = 1000;
+        let offset = 0;
+        while (true) {
+            const sep = endpoint.includes('?') ? '&' : '?';
+            const resp = await fetch(`${SUPABASE_URL}/rest/v1/${endpoint}${sep}limit=${tamanho}&offset=${offset}`, {
+                headers: { ...headers, Prefer: 'count=exact' }
+            });
+            if (!resp.ok) break;
+            const lote = await resp.json();
+            if (!Array.isArray(lote) || !lote.length) break;
+            itens.push(...lote);
+            if (lote.length < tamanho) break;
+            offset += tamanho;
+        }
+        return itens;
+    }
+
     // Alinhado com calcularStatusProduto() de tabela_2.js
     function calculaStatus(quantidade, estoqueMinimo) {
         const qtd = Number(quantidade) || 0;
@@ -237,6 +276,57 @@
         }
     }
 
+    async function atualizarCardsEstoqueBanco() {
+        const headers = typeof obterHeadersSupabase === 'function'
+            ? obterHeadersSupabase()
+            : { apikey: SUPABASE_KEY, Authorization: `Bearer ${SUPABASE_KEY}` };
+
+        try {
+            const [produtos, lotes] = await Promise.all([
+                buscarPaginadoSupabaseCard('produtos?select=id,quantidade,estoque_minimo,validade&order=id.asc', headers),
+                buscarPaginadoSupabaseCard('lotes_produto?select=produto_id,validade,quantidade_atual&quantidade_atual=gt.0', headers).catch(() => [])
+            ]);
+
+            const mapaLotes = new Map();
+            for (const l of (Array.isArray(lotes) ? lotes : [])) {
+                const k = String(l.produto_id ?? '');
+                if (!k) continue;
+                if (!mapaLotes.has(k)) mapaLotes.set(k, []);
+                mapaLotes.get(k).push(l);
+            }
+
+            const hoje = new Date();
+            hoje.setHours(0, 0, 0, 0);
+
+            let estoqueBaixo = 0;
+            let vencidos = 0;
+            const lista = Array.isArray(produtos) ? produtos : [];
+
+            for (const p of lista) {
+                const lp = mapaLotes.get(String(p.id)) || [];
+                const qtd = lp.length
+                    ? lp.reduce((acc, l) => acc + (Number(l.quantidade_atual) || 0), 0)
+                    : (Number(p.quantidade) || 0);
+                const min = Number(p.estoque_minimo) || 0;
+                if (qtd > 0 && min > 0 && qtd <= min) estoqueBaixo++;
+
+                const datas = [p.validade, ...lp.map(l => l.validade)]
+                    .map(parseDataLocalCard)
+                    .filter(Boolean);
+                if (datas.some(d => d < hoje)) vencidos++;
+            }
+
+            const elTotal = document.getElementById('total-produtos');
+            const elBaixo = document.getElementById('estoque-baixo');
+            const elVenc = document.getElementById('total-vencidos');
+            if (elTotal) elTotal.textContent = String(lista.length);
+            if (elBaixo) elBaixo.textContent = String(estoqueBaixo);
+            if (elVenc) elVenc.textContent = String(vencidos);
+        } catch (e) {
+            console.error('Erro ao atualizar cards do banco:', e);
+        }
+    }
+
     function conectarCardsAoSupabase() {
         const registroOriginal = typeof window.registrarHistoricoEstoque === 'function'
             ? window.registrarHistoricoEstoque
@@ -249,6 +339,7 @@
 
             if (ok) {
                 await atualizarTotaisMesCards();
+                await atualizarCardsEstoqueBanco();
                 if (typeof window.atualizarBadgeSaidasPendentes === 'function') {
                     await window.atualizarBadgeSaidasPendentes();
                 }
@@ -353,6 +444,7 @@
         if (typeof buscarProdutos === 'function') await buscarProdutos(true);
         if (typeof renderizarHistoricoEstoque === 'function') await renderizarHistoricoEstoque();
         await atualizarTotaisMesCards();
+        await atualizarCardsEstoqueBanco();
         if (typeof window.atualizarBadgeSaidasPendentes === 'function') {
             await window.atualizarBadgeSaidasPendentes();
         }
@@ -361,5 +453,6 @@
     window.gerarComprovanteSaida = gerarComprovanteSaida;
     window.imprimirHistoricoAlteracoes = imprimirHistoricoAlteracoes;
     window.atualizarTotaisMesCards = atualizarTotaisMesCards;
+    window.atualizarCardsEstoqueBanco = atualizarCardsEstoqueBanco;
     window.calculaStatus = calculaStatus;
 })();
