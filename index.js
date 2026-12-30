@@ -206,7 +206,7 @@
     }
 
     // Único dono dos cards de entrada e saída do mês (desacoplado da tabela visual)
-    async function atualizarTotaisMesCards() {
+   async function atualizarTotaisMesCards() {
         const cardEntradas = document.getElementById('total-entradas-mes') || document.querySelector('.total-entradas-mes');
         const cardSaidas = document.getElementById('total-saidas-mes') || document.querySelector('.total-saidas-mes');
         if (!cardEntradas && !cardSaidas) return;
@@ -214,7 +214,8 @@
         const agora = new Date();
         const ano = agora.getFullYear();
         const mes = String(agora.getMonth() + 1).padStart(2, '0');
-        const inicioMesLocal = `${ano}-${mes}-01T00:00:00`;
+        const chaveMes = `${ano}-${mes}`;
+        const inicioMesLocal = `${chaveMes}-01T00:00:00`;
         const proxAno = agora.getMonth() === 11 ? ano + 1 : ano;
         const proxMes = String(((agora.getMonth() + 1) % 12) + 1).padStart(2, '0');
         const fimMesLocal = `${proxAno}-${proxMes}-01T00:00:00`;
@@ -225,16 +226,20 @@
 
         const statusIgnorados = ['pendente', 'recusada', 'recusado', 'cancelada', 'cancelado'];
 
+        const noMesAtual = (item) => {
+            const raw = item?.created_at ?? item?.data_entrega ?? item?.data_hora ?? item?.data ?? '';
+            if (!raw) return true;
+            const iso = formatarDataLocalIso(raw);
+            return iso ? iso.startsWith(chaveMes) : String(raw).startsWith(chaveMes);
+        };
+
         try {
             const [respMovs, respEntregas] = await Promise.all([
                 fetch(
-                    `${SUPABASE_URL}/rest/v1/movimentacoes_estoque?select=*}`,
+                    `${SUPABASE_URL}/rest/v1/movimentacoes_estoque?select=tipo,quantidade,created_at&created_at=gte.${encodeURIComponent(inicioMesLocal)}&created_at=lt.${encodeURIComponent(fimMesLocal)}`,
                     { headers }
                 ),
-                fetch(
-                    `${SUPABASE_URL}/rest/v1/entregas_unidade?select=*&created_at=gte.${encodeURIComponent(inicioMesLocal)}&created_at=lt.${encodeURIComponent(fimMesLocal)}`,
-                    { headers }
-                )
+                fetch(`${SUPABASE_URL}/rest/v1/entregas_unidade?select=*`, { headers })
             ]);
 
             let entradasMovs = 0;
@@ -256,6 +261,7 @@
                 const listaEntregas = await respEntregas.json();
                 if (Array.isArray(listaEntregas)) {
                     for (const ent of listaEntregas) {
+                        if (!noMesAtual(ent)) continue;
                         const st = String(ent.status ?? ent.status_aprovacao ?? '').trim().toLowerCase();
                         if (statusIgnorados.includes(st)) continue;
                         saidasEntregas += Number(ent.quantidade) || 0;
@@ -275,6 +281,7 @@
             console.error('Erro ao atualizar totais do mês:', e);
         }
     }
+
 
     async function atualizarCardsEstoqueBanco() {
         const headers = typeof obterHeadersSupabase === 'function'
