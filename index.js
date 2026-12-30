@@ -425,6 +425,60 @@
         timerRefreshToken = setInterval(() => {}, 30 * 60 * 1000);
     }
 
+    function encerrarSessaoEstoque() {
+        Object.keys(localStorage).forEach((chave) => {
+            if (/token|auth|supabase|estoque|usuario|sessao|session/i.test(chave)) {
+                localStorage.removeItem(chave);
+            }
+        });
+        sessionStorage.clear();
+        window.location.replace('login.html');
+    }
+
+    function configurarBotaoSair() {
+        const seletores = [
+            '#btn-sair',
+            '#btnSair',
+            '#sair',
+            '#logout',
+            '[data-acao="sair"]',
+            '[data-logout]',
+            '.btn-sair',
+            'header button:last-of-type',
+            '.header button:last-of-type'
+        ].join(', ');
+
+        const botoesDiretos = document.querySelectorAll(seletores);
+        botoesDiretos.forEach((btn) => {
+            if (btn.dataset.bindSair === '1') return;
+            btn.dataset.bindSair = '1';
+            btn.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                encerrarSessaoEstoque();
+            });
+        });
+
+        if (document.documentElement.dataset.bindSairGlobal === '1') return;
+        document.documentElement.dataset.bindSairGlobal = '1';
+
+        document.addEventListener('click', (e) => {
+            const alvo = e.target.closest(seletores);
+            if (!alvo) return;
+
+            const texto = (alvo.textContent || alvo.title || alvo.getAttribute('aria-label') || '').toLowerCase();
+            const seletorEspecifico = alvo.matches(
+                '#btn-sair, #btnSair, #sair, #logout, [data-acao="sair"], [data-logout], .btn-sair'
+            );
+            const pareceSair = /sair|logout|logoff|encerrar/.test(texto) || seletorEspecifico;
+            if (!pareceSair && !alvo.closest('header, .header')) return;
+
+            e.preventDefault();
+            e.stopPropagation();
+            encerrarSessaoEstoque();
+        }, true);
+    }
+
     document.addEventListener('DOMContentLoaded', async () => {
         if (typeof pegarNomeDoUsuario === 'function') pegarNomeDoUsuario();
 
@@ -455,6 +509,7 @@
         if (inputMin) inputMin.addEventListener('input', sincronizaEstatus);
         sincronizaEstatus();
 
+        configurarBotaoSair();
         conectarCardsAoSupabase();
         iniciarObservadorRelatorio();
         renovarTokenEstoqueSilencioso();
@@ -473,21 +528,5 @@
     window.atualizarTotaisMesCards = atualizarTotaisMesCards;
     window.atualizarCardsEstoqueBanco = atualizarCardsEstoqueBanco;
     window.calculaStatus = calculaStatus;
+    window.encerrarSessaoEstoque = encerrarSessaoEstoque;
 })();
-// --- COLE NO FINAL DO js/index.js (fora de inicializarIndexEstoque) ---
-document.addEventListener('DOMContentLoaded', () => {
-    const btnSairHeader = document.querySelector(
-        'header button:last-of-type, .header button:last-of-type, #btn-sair, #btnSair, #sair, #logout, [data-acao="sair"], [data-logout], .btn-sair'
-    );
-
-    if (btnSairHeader && btnSairHeader.dataset.bindSair !== '1') {
-        btnSairHeader.dataset.bindSair = '1';
-        btnSairHeader.addEventListener('click', (e) => {
-            e.preventDefault();
-            ['tokenEstoque', 'refreshTokenEstoque', 'usuarioEstoque', 'sb-access-token']
-                .forEach((k) => localStorage.removeItem(k));
-            sessionStorage.clear();
-            window.location.href = 'login.html';
-        });
-    }
-});
