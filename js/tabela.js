@@ -85,7 +85,10 @@ async function buscarLotesAtivosMapa() {
 
 function aplicarFiltrosLocais(produtos) {
     const termo = (inputBusca ? inputBusca.value : '').trim().toLowerCase();
-    const statusSel = (filtroStatus ? filtroStatus.value : '').trim().toLowerCase();
+    const elFiltroStatus = typeof filtroStatus !== 'undefined' && filtroStatus
+        ? filtroStatus
+        : document.getElementById('filtro-status');
+    const statusSel = (elFiltroStatus ? elFiltroStatus.value : '').trim().toLowerCase();
 
     return produtos.filter((prod) => {
         const nome = String(prod.produto || prod.nome || '').toLowerCase();
@@ -220,10 +223,15 @@ function inicializarEventosTabela() {
         inputBusca.addEventListener('input', () => renderizarLinhasTabela(listaProdutosCache));
     }
 
-    if (filtroStatus && filtroStatus.dataset.filtroTabelaAnexado !== '1') {
-        filtroStatus.dataset.filtroTabelaAnexado = '1';
-        filtroStatus.addEventListener('change', () => renderizarLinhasTabela(listaProdutosCache));
+    const elFiltroStatus = typeof filtroStatus !== 'undefined' && filtroStatus
+        ? filtroStatus
+        : (document.getElementById('filtro-status') || document.getElementById('filtroStatus'));
+
+    if (elFiltroStatus && elFiltroStatus.dataset.filtroTabelaAnexado !== '1') {
+        elFiltroStatus.dataset.filtroTabelaAnexado = '1';
+        elFiltroStatus.addEventListener('change', () => renderizarLinhasTabela(listaProdutosCache));
     }
+      
 
     if (tabelaCorpo && tabelaCorpo.dataset.acoesTabelaAnexadas !== '1') {
         tabelaCorpo.dataset.acoesTabelaAnexadas = '1';
