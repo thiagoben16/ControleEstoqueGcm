@@ -283,52 +283,44 @@
     }
 
 
-    async function atualizarCardsEstoqueBanco() {
+  async function atualizarCardsEstoqueBanco() {
         const headers = typeof obterHeadersSupabase === 'function'
             ? obterHeadersSupabase()
             : { apikey: SUPABASE_KEY, Authorization: `Bearer ${SUPABASE_KEY}` };
 
         try {
             const [produtos, lotes] = await Promise.all([
-                buscarPaginadoSupabaseCard('produtos?select=*&order=id.asc', headers),
+                buscarPaginadoSupabaseCard('produtos?select=*&order=id.asc', headers).catch(() => []),
                 buscarPaginadoSupabaseCard('lotes_produto?select=produto_id,validade,quantidade_atual&quantidade_atual=gt.0', headers).catch(() => [])
             ]);
 
+            const lista = Array.isArray(produtos) ? produtos : [];
             const mapaLotes = new Map();
             for (const l of (Array.isArray(lotes) ? lotes : [])) {
                 const k = String(l.produto_id ?? '');
                 if (!k) continue;
-                if (!mapaLotes.has(k)) mapaLotes.set(k, []);
-                mapaLotes.get(k).push(l);
+                (mapaLotes.get(k) || mapaLotes.set(k, []).get(k)).push(l);
             }
 
             const hoje = new Date();
             hoje.setHours(0, 0, 0, 0);
 
-            let estoqueBaixo = 0;
-            let vencidos = 0;
-            const lista = Array.isArray(produtos) ? produtos : [];
-
+            let estoqueBaixo = 0, vencidos = 0;
             for (const p of lista) {
                 const lp = mapaLotes.get(String(p.id)) || [];
-                const qtd = lp.length
-                    ? lp.reduce((acc, l) => acc + (Number(l.quantidade_atual) || 0), 0)
-                    : (Number(p.quantidade) || 0);
+                const qtd = lp.length ? lp.reduce((s, l) => s + (Number(l.quantidade_atual) || 0), 0) : (Number(p.quantidade) || 0);
                 const min = Number(p.estoque_minimo) || 0;
                 if (qtd > 0 && min > 0 && qtd <= min) estoqueBaixo++;
-
-                const datas = [p.validade, ...lp.map(l => l.validade)]
-                    .map(parseDataLocalCard)
-                    .filter(Boolean);
-                if (datas.some(d => d < hoje)) vencidos++;
+                if ([p.validade, ...lp.map(l => l.validade)].map(parseDataLocalCard).filter(Boolean).some(d => d < hoje)) vencidos++;
             }
 
-            const elTotal = document.getElementById('total-produtos');
-            const elBaixo = document.getElementById('estoque-baixo');
-            const elVenc = document.getElementById('total-vencidos');
-            if (elTotal) elTotal.textContent = String(lista.length);
-            if (elBaixo) elBaixo.textContent = String(estoqueBaixo);
-            if (elVenc) elVenc.textContent = String(vencidos);
+            const setCard = (id, v) => {
+                const el = document.getElementById(id) || document.querySelector(`.${id}`);
+                if (el) el.textContent = String(v);
+            };
+            setCard('total-produtos', lista.length);
+            setCard('estoque-baixo', estoqueBaixo);
+            setCard('total-vencidos', vencidos);
         } catch (e) {
             console.error('Erro ao atualizar cards do banco:', e);
         }
