@@ -331,9 +331,9 @@ function iniciarRelatoriosEstoque() {
                 return true;
             };
 
-            const entregasFiltradas = entregas.filter(filtrarEntrega);
+            const statusIgnorados = ['pendente', 'recusada', 'cancelada'];
             const pendentes = entregasFiltradas.filter((e) => String(e.status_aprovacao || '').toLowerCase() === 'pendente');
-            const aprovadas = entregasFiltradas.filter((e) => String(e.status_aprovacao || '').toLowerCase() !== 'pendente');
+            const aprovadas = entregasFiltradas.filter((e) => !statusIgnorados.includes(String(e.status_aprovacao || '').toLowerCase()));
 
             atualizarSeloSaidasPendentes();
 

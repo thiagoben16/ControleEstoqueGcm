@@ -1095,7 +1095,7 @@ function iniciarLeitorCodigoBarras() {
             }
         });
 
-        document.getElementById('fecharForm')?.addEventListener('click', fecharCamera);
+        document.getElementById('btn-fechar-form')?.addEventListener('click', fecharCamera);
         formAlvo.addEventListener('reset', fecharCamera);
 
         inputCodigo.insertAdjacentElement('afterend', boxCamera);
