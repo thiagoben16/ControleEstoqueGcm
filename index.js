@@ -69,7 +69,6 @@
         return itens;
     }
 
-    // Alinhado com calcularStatusProduto() de tabela_2.js
     function calculaStatus(quantidade, estoqueMinimo) {
         const qtd = Number(quantidade) || 0;
         const min = Number(estoqueMinimo) || 0;
@@ -105,7 +104,9 @@
         if (!janela) return;
 
         const id = escaparHtmlIndex(dados.id ?? dados.protocolo ?? '-');
-        const unidadeNome = escaparHtmlIndex(dados.unidade_nome || dados.unidade || dados.destino || '-');
+        const unidadeNome = escaparHtmlIndex(
+            dados.unidade_nome || dados.unidadeNome || dados.unidade || dados.destino || '-'
+        );
         const responsavel = escaparHtmlIndex(
             dados.responsavel || dados.usuario || dados.solicitante ||
             (typeof obterNomeUsuarioAtual === 'function' ? obterNomeUsuarioAtual() : 'Sistema')
@@ -222,7 +223,6 @@
         janela.document.close();
     }
 
-    // Único dono dos cards de entrada e saída do mês (desacoplado da tabela visual)
     async function atualizarTotaisMesCards() {
         const cardEntradas = document.getElementById('total-entradas-mes') || document.querySelector('.total-entradas-mes');
         const cardSaidas = document.getElementById('total-saidas-mes') || document.querySelector('.total-saidas-mes');
@@ -426,17 +426,23 @@
     }
 
     function encerrarSessaoEstoque() {
-        Object.keys(localStorage).forEach((chave) => {
-            if (/token|auth|supabase|estoque|usuario|sessao|session/i.test(chave)) {
-                localStorage.removeItem(chave);
-            }
-        });
-        sessionStorage.clear();
+        try {
+            Object.keys(localStorage).forEach((chave) => {
+                if (/token|auth|supabase|estoque|usuario|sessao|session|sb-/i.test(chave)) {
+                    localStorage.removeItem(chave);
+                }
+            });
+        } catch (_) {}
+        try {
+            sessionStorage.clear();
+        } catch (_) {}
         window.location.replace('login.html');
     }
 
     function configurarBotaoSair() {
         const seletores = [
+            '#sair-program',
+            '.cabecalho-sair',
             '#btn-sair',
             '#btnSair',
             '#sair',
@@ -444,20 +450,27 @@
             '[data-acao="sair"]',
             '[data-logout]',
             '.btn-sair',
+            'header a:last-of-type',
             'header button:last-of-type',
+            '.header a:last-of-type',
             '.header button:last-of-type'
         ].join(', ');
 
-        const botoesDiretos = document.querySelectorAll(seletores);
-        botoesDiretos.forEach((btn) => {
-            if (btn.dataset.bindSair === '1') return;
-            btn.dataset.bindSair = '1';
-            btn.addEventListener('click', (e) => {
+        const ligarNoElemento = (el) => {
+            if (!el || el.dataset.bindSair === '1') return;
+            el.dataset.bindSair = '1';
+            if (el.tagName === 'A') {
+                el.style.cursor = 'pointer';
+                if (!el.getAttribute('href')) el.setAttribute('role', 'button');
+            }
+            el.addEventListener('click', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
                 encerrarSessaoEstoque();
             });
-        });
+        };
+
+        document.querySelectorAll(seletores).forEach(ligarNoElemento);
 
         if (document.documentElement.dataset.bindSairGlobal === '1') return;
         document.documentElement.dataset.bindSairGlobal = '1';
@@ -465,21 +478,18 @@
         document.addEventListener('click', (e) => {
             const alvo = e.target.closest(seletores);
             if (!alvo) return;
-
-            const texto = (alvo.textContent || alvo.title || alvo.getAttribute('aria-label') || '').toLowerCase();
-            const seletorEspecifico = alvo.matches(
-                '#btn-sair, #btnSair, #sair, #logout, [data-acao="sair"], [data-logout], .btn-sair'
-            );
-            const pareceSair = /sair|logout|logoff|encerrar/.test(texto) || seletorEspecifico;
-            if (!pareceSair && !alvo.closest('header, .header')) return;
-
             e.preventDefault();
             e.stopPropagation();
             encerrarSessaoEstoque();
         }, true);
     }
 
+    // Liga o botão Sair imediatamente (mesmo se o DOMContentLoaded já tiver ocorrido)
+    configurarBotaoSair();
+
     document.addEventListener('DOMContentLoaded', async () => {
+        configurarBotaoSair();
+
         if (typeof pegarNomeDoUsuario === 'function') pegarNomeDoUsuario();
 
         const listaBotoes = window.botoesCadastro || (typeof botoescadastro !== 'undefined' ? botoescadastro : null);
@@ -509,7 +519,6 @@
         if (inputMin) inputMin.addEventListener('input', sincronizaEstatus);
         sincronizaEstatus();
 
-        configurarBotaoSair();
         conectarCardsAoSupabase();
         iniciarObservadorRelatorio();
         renovarTokenEstoqueSilencioso();
