@@ -232,7 +232,7 @@
                     { headers }
                 ),
                 fetch(
-                    `${SUPABASE_URL}/rest/v1/entregas_unidade?select=quantidade,status,status_aprovacao,created_at&created_at=gte.${encodeURIComponent(inicioMesLocal)}&created_at=lt.${encodeURIComponent(fimMesLocal)}`,
+                    `${SUPABASE_URL}/rest/v1/entregas_unidade?select=*&created_at=gte.${encodeURIComponent(inicioMesLocal)}&created_at=lt.${encodeURIComponent(fimMesLocal)}`,
                     { headers }
                 )
             ]);
@@ -283,7 +283,7 @@
 
         try {
             const [produtos, lotes] = await Promise.all([
-                buscarPaginadoSupabaseCard('produtos?select=id,quantidade,estoque_minimo,validade&order=id.asc', headers),
+                buscarPaginadoSupabaseCard('produtos?select=*&order=id.asc', headers),
                 buscarPaginadoSupabaseCard('lotes_produto?select=produto_id,validade,quantidade_atual&quantidade_atual=gt.0', headers).catch(() => [])
             ]);
 
