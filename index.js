@@ -101,44 +101,53 @@
     }
 
     function gerarComprovanteSaida(dados = {}) {
-        const janela = window.open('', '_blank', 'width=720,height=600');
+        const janela = window.open('', '_blank', 'width=820,height=680');
         if (!janela) return;
 
-        const id = escaparHtmlIndex(dados.id ?? '-');
-        const unidadeNome = escaparHtmlIndex(dados.unidade_nome || dados.unidade || '-');
-        const material = escaparHtmlIndex(dados.produto_nome || dados.material || '-');
-        const quantidade = escaparHtmlIndex(dados.quantidade ?? 0);
-        const responsavelComprovante = escaparHtmlIndex(
-            dados.responsavel
-            || dados.usuario
-            || (typeof obterNomeUsuarioAtual === 'function' ? obterNomeUsuarioAtual() : 'Sistema')
+        const id = escaparHtmlIndex(dados.id ?? dados.protocolo ?? '-');
+        const unidadeNome = escaparHtmlIndex(dados.unidade_nome || dados.unidade || dados.destino || '-');
+        const responsavel = escaparHtmlIndex(
+            dados.responsavel || dados.usuario || dados.solicitante ||
+            (typeof obterNomeUsuarioAtual === 'function' ? obterNomeUsuarioAtual() : 'Sistema')
         );
-        const dataEmissao = escaparHtmlIndex(new Date().toLocaleString('pt-BR'));
+        const obs = escaparHtmlIndex(dados.observacao || dados.obs || dados.detalhe || '');
+        const emitido = escaparHtmlIndex(new Date().toLocaleString('pt-BR'));
 
-        janela.document.write(`
-            <!doctype html>
-            <html lang="pt-BR">
-            <head>
-                <meta charset="utf-8">
-                <title>Comprovante de Saída #${id}</title>
-                <style>
-                    body { font-family: Arial, sans-serif; padding: 24px; color: #111; }
-                    h2 { margin-top: 0; }
-                    .linha { margin: 8px 0; }
-                </style>
-            </head>
-            <body>
-                <h2>Comprovante de Saída de Material</h2>
-                <div class="linha"><strong>Protocolo:</strong> #${id}</div>
-                <div class="linha"><strong>Unidade:</strong> ${unidadeNome}</div>
-                <div class="linha"><strong>Material:</strong> ${material}</div>
-                <div class="linha"><strong>Quantidade:</strong> ${quantidade}</div>
-                <div class="linha"><strong>Responsável:</strong> ${responsavelComprovante}</div>
-                <div class="linha"><strong>Emitido em:</strong> ${dataEmissao}</div>
-                <script>window.print();<\/script>
-            </body>
-            </html>
-        `);
+        const itens = Array.isArray(dados.itens) && dados.itens.length
+            ? dados.itens
+            : [{
+                produto: dados.produto_nome || dados.material || dados.produto || '-',
+                quantidade: dados.quantidade ?? dados.quantidade_entregue ?? 0,
+                unidade: dados.unidade_medida || dados.un_medida || 'UN',
+                lote: dados.numero_lote || dados.lote || '-'
+            }];
+
+        const linhas = itens.map((it, i) => `
+            <tr>
+                <td>${i + 1}</td>
+                <td>${escaparHtmlIndex(it.produto || it.produto_nome || it.material || '-')}</td>
+                <td>${escaparHtmlIndex(it.lote || it.numero_lote || '-')}</td>
+                <td style="text-align:right;">${escaparHtmlIndex(it.quantidade ?? 0)} ${escaparHtmlIndex(it.unidade || 'UN')}</td>
+            </tr>
+        `).join('');
+
+        janela.document.write(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Comprovante #${id}</title>
+        <style>
+            body{font-family:Arial,sans-serif;margin:24px;color:#0f172a}
+            .topo{display:flex;justify-content:space-between;border-bottom:2px solid #0f172a;padding-bottom:10px;margin-bottom:14px}
+            .grid{display:grid;grid-template-columns:1fr 1fr;gap:6px 18px;font-size:13px;margin-bottom:14px}
+            table{width:100%;border-collapse:collapse;font-size:13px}
+            th,td{border:1px solid #cbd5e1;padding:7px 8px} th{background:#f1f5f9;text-align:left}
+            .assin{display:grid;grid-template-columns:1fr 1fr;gap:32px;margin-top:42px;text-align:center;font-size:12px}
+            .linha{border-top:1px solid #334155;padding-top:6px}
+            @media print{.no-print{display:none}}
+        </style></head><body>
+            <div class="topo"><div><strong>COMPROVANTE DE SAÍDA</strong><br><small>SMAS / Controle de Estoque</small></div><div><strong>#${id}</strong><br><small>${emitido}</small></div></div>
+            <div class="grid"><div><b>Unidade:</b> ${unidadeNome}</div><div><b>Responsável:</b> ${responsavel}</div>${obs ? `<div style="grid-column:1/-1"><b>Obs:</b> ${obs}</div>` : ''}</div>
+            <table><thead><tr><th>#</th><th>Material</th><th>Lote</th><th style="text-align:right;">Qtd</th></tr></thead><tbody>${linhas}</tbody></table>
+            <div class="assin"><div class="linha">Entrega (Almoxarifado)</div><div class="linha">Recebimento (Unidade)</div></div>
+            <div class="no-print" style="margin-top:18px;"><button onclick="window.print()">Imprimir</button></div>
+        </body></html>`);
         janela.document.close();
     }
 
